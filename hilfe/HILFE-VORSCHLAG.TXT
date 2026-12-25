@@ -1,0 +1,28 @@
+Vorschlag für die Hilfedatei "Malen nach Zahlen Hilfe" (USERDATA\HELP)
+Das Programm ruft den Kontext TOC auf ("?" in der Titelleiste und F1).
+
+--- Kontext: TOC ---
+
+MALEN NACH ZAHLEN
+
+Dieses Programm macht aus einem Foto eine Malvorlage. Jede Fläche bekommt eine
+Zahl, und zu jeder Zahl gehört eine Farbe aus der Farbliste.
+
+Foto importieren: Klicken Sie auf "Foto importieren" und wählen Sie eine Datei
+(JPG, PNG, GIF oder WEBP). Liegt das Bild auf der Seite, hilft "Drehen".
+
+Farben: Je mehr Farben, desto ähnlicher wird das Bild dem Foto, und desto mehr
+gibt es zu malen. Für Kinder reichen 6 bis 10.
+
+Feinheit: "grob" ergibt wenige große Flächen, "fein" viele kleine.
+
+Ansicht: "Foto" zeigt das Original, "Vorlage" die Umrisse mit Zahlen,
+"Ausgemalt" das fertige Bild.
+
+Drucken: Kreuzen Sie im Druckdialog an, was Sie brauchen. Stellen Sie als
+Papier A4 ein. Die Farbfelder der Farbliste bleiben leer, damit Sie Ihre
+Stifte ausprobieren können.
+
+Tipp: Mit "Graue Linien und Zahlen" im Menü "Optionen" sind die Linien nach
+dem Ausmalen kaum noch zu sehen. Gut geeignet sind Fotos mit klaren Farben und
+ruhigem Hintergrund.

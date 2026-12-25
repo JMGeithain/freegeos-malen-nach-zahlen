@@ -1,0 +1,290 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   Malen nach Zahlen 1.0 fuer FreeGEOS
+ *  DATEI:     mzablauf.goh  -  Ablauf: Foto laden, rechnen, Einstellungen
+ *
+ ***********************************************************************/
+
+#pragma code_seg("LogicCode")
+
+/* Bekannte Farben; Reihenfolge wie die Namen in StrFarben */
+static const byte knownCol[NUM_NAMES][3] = {
+    { 255, 255, 255 }, { 246, 238, 214 }, { 226, 206, 170 }, { 196, 164, 120 },
+    { 255, 240, 130 }, { 252, 214,  32 }, { 232, 176,  32 }, { 196, 150,  56 },
+    { 250, 196, 140 }, { 244, 140,  36 }, { 206,  96,  28 }, { 250, 200, 176 },
+    { 222, 158, 126 }, { 240, 130, 110 }, { 214,  40,  36 }, { 140,  24,  28 },
+    {  84,  20,  28 }, { 250, 190, 208 }, { 232,  96, 150 }, { 180,  40, 104 },
+    { 214, 180, 226 }, { 150,  88, 176 }, {  88,  40, 116 }, { 190, 214, 244 },
+    { 110, 176, 232 }, {  40, 104, 200 }, {  24,  56, 132 }, {  16,  24,  64 },
+    { 130, 140, 176 }, { 170, 226, 226 }, {  40, 168, 176 }, {  16,  92, 104 },
+    { 196, 230, 160 }, { 130, 200,  64 }, {  40, 150,  64 }, {  16,  84,  44 },
+    { 120, 128,  56 }, {  72,  80,  36 }, { 150, 170, 140 }, { 170, 112,  64 },
+    { 124,  76,  40 }, {  76,  46,  28 }, {  40,  26,  20 }, { 168, 146, 132 },
+    { 216, 216, 216 }, { 168, 168, 168 }, { 116, 116, 116 }, {  64,  64,  66 },
+    {   8,   8,   8 }, { 146, 126, 104 }, { 204, 160, 158 }, { 176,  92,  84 },
+    { 238, 234, 230 }, { 200, 190, 182 },
+    { 146, 104,  72 }, { 108,  84,  62 }, { 112,  48,  28 }, { 176, 106,  50 },
+    { 172, 142, 122 }, {  92,  62,  46 }
+};
+
+/***********************************************************************
+ *              NameColors
+ ***********************************************************************
+ * ZWECK:       Jeder Farbe den Namen der aehnlichsten bekannten Farbe
+ *              geben. Kommt ein Name mehrmals vor, dann mit einem Zusatz
+ *              wie "(hell)" und "(dunkel)".
+ * RUECKGABE:   colName[] = Feld in StrFarben, colStep[] = in StrStufe
+ ***********************************************************************/
+static void
+NameColors(void)
+{
+    /* Zusaetze bei 1 bis 5 gleichen Namen; die Farben stehen schon von
+     * hell nach dunkel in der Palette */
+    static const byte steps[5][5] = {
+        { 0 }, { 1, 3 }, { 1, 2, 3 }, { 4, 1, 3, 5 }, { 4, 1, 2, 3, 5 }
+    };
+    dword d, best;
+    word  i, k, n, pos;
+
+    for (i = 0; i < numColors; i++) {
+        best = 0xffffffffUL;
+        for (k = 0; k < NUM_NAMES; k++) {
+            d = ColorDist(pal[i][0], pal[i][1], pal[i][2], knownCol[k]);
+            if (d < best) {
+                best = d;
+                colName[i] = (byte) k;
+            }
+        }
+    }
+    for (i = 0; i < numColors; i++) {
+        n = pos = 0;                        /* wie oft, der wievielte? */
+        for (k = 0; k < numColors; k++) {
+            if (colName[k] != colName[i]) continue;
+            if (k < i) pos++;
+            n++;
+        }
+        colStep[i] = steps[n > 5 ? 4 : n - 1][pos > 4 ? 4 : pos];
+    }
+}
+
+/***********************************************************************
+ *              FillPicture
+ ***********************************************************************
+ * ZWECK:       Das ausgemalte Bild fillBm aus Farbnummern und Palette.
+ * RUECKGABE:   FALSE = nicht genug Speicher
+ ***********************************************************************/
+static Boolean
+FillPicture(void)
+{
+    const byte *p;
+    byte       *q;
+    void       *v;
+    word        x, y, size;
+
+    FreeBitmap(&fillBm);
+    fillBm = NewBitmap(gW, gH);
+    if (!fillBm) return FALSE;
+    p = (const byte *) MemLock(idxH);
+    for (y = 0; y < gH; y++) {
+        HugeArrayLock(vmf, fillBm, y, &v, &size);
+        for (x = 0, q = (byte *) v; x < gW; x++, q += 3) memcpy(q, pal[*p++], 3);
+        HugeArrayDirty(v);
+        HugeArrayUnlock(v);
+    }
+    MemUnlock(idxH);
+    return TRUE;
+}
+
+/* Meldung zu einem Fehler zeigen (ERR_...) */
+static void
+ShowError(word err)
+{
+    static char t[200];
+
+    t[0] = 0;
+    AddField(t, STR(@StrFehler), err - 1);
+    UserStandardDialog(NULL, NULL, NULL, NULL, t,
+        (CDT_ERROR << CDBF_DIALOG_TYPE_OFFSET) |
+        (GIT_NOTIFICATION << CDBF_INTERACTION_TYPE_OFFSET));
+}
+
+static void
+Enable(optr o, Boolean on)
+{
+    if (on) @send o::MSG_GEN_SET_ENABLED(VUM_DELAYED_VIA_UI_QUEUE);
+    else @send o::MSG_GEN_SET_NOT_ENABLED(VUM_DELAYED_VIA_UI_QUEUE);
+}
+
+/***********************************************************************
+ *              Recalc
+ ***********************************************************************
+ * ZWECK:       Die Malvorlage aus dem geladenen Foto neu berechnen, mit
+ *              sWant Farben und Feinheit sDetail.
+ * AUFGERUFEN:  LoadPhoto, MSG_MP_RECALC, MSG_MP_ROTATE
+ ***********************************************************************/
+static void
+Recalc(void)
+{
+    if (!photoBm) return;
+    @call MApp::MSG_GEN_APPLICATION_MARK_BUSY();
+    sBusy = BUSY_CALC;
+    Progress(0);
+    sReady = CalcTemplate(sWant, sDetail) && FillPicture();
+    if (sReady) NameColors();
+    @call MApp::MSG_GEN_APPLICATION_MARK_NOT_BUSY();
+    Enable(@MPrintControl, sReady);
+    Enable(@MBPrint, sReady);
+    Enable(@MBRotate, sReady);
+    Enable(@MRotateTrigger, sReady);
+    Redraw();
+    if (!sReady) ShowError(ERR_MEMORY);
+}
+
+/* Ansicht wechseln; die Knoepfe folgen */
+static void
+SetView(word view)
+{
+    sView = view;
+    @call MViewList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(view, FALSE);
+}
+
+/***********************************************************************
+ *              ChoosePhoto
+ ***********************************************************************
+ * ZWECK:       Ist im Importdialog eine Datei gewaehlt? Dann den Dialog
+ *              schliessen und das Laden anstossen.
+ * AUFGERUFEN:  MSG_MP_IMPORT, MSG_MP_FILE (Doppelklick)
+ * VORGEHEN:    Geladen wird erst mit der naechsten Nachricht. Vorher kann
+ *              GEOS noch die Stelle neu zeichnen, an der der Dialog war.
+ ***********************************************************************/
+static void
+ChoosePhoto(void)
+{
+    static FileLongName name;
+    dword r;
+
+    r = @call MFileSel::MSG_GEN_FILE_SELECTOR_GET_SELECTION(name);
+    if (GFS_GET_ENTRY_TYPE(GFS_GET_ENTRY_FLAGS(r)) != GFSET_FILE || !name[0] ||
+        (GFS_GET_ENTRY_FLAGS(r) & GFSEF_NO_ENTRIES)) return;
+    strcpy(sName, name);
+    sReady = FALSE;
+    @call MImportDialog::MSG_GEN_INTERACTION_ACTIVATE_COMMAND(IC_DISMISS);
+    @send,forceQueue MPanel::MSG_MP_LOAD();
+}
+
+/***********************************************************************
+ *              LoadPhoto
+ ***********************************************************************
+ * ZWECK:       Das gewaehlte Foto sName importieren und berechnen.
+ * AUFGERUFEN:  MSG_MP_LOAD
+ * VORGEHEN:    Den Ordner merken, damit der Dialog beim naechsten Start
+ *              wieder dort aufgeht.
+ ***********************************************************************/
+static void
+LoadPhoto(void)
+{
+    static PathName path;
+    DiskHandle      disk;
+    char           *p = path;
+    word            err;
+
+    @call MFileSel::MSG_GEN_PATH_GET(path, sizeof(path));
+    disk = @call MFileSel::MSG_GEN_PATH_GET_DISK_HANDLE();
+    @call MApp::MSG_GEN_APPLICATION_MARK_BUSY();
+    sBusy = BUSY_READ;
+    Progress(0);
+    FilePushDir();
+    if (FileSetCurrentPath(disk, path)) {
+        err = ImportPhoto(sName);
+        FileConstructFullPath(&p, sizeof(path), NullHandle, "", TRUE);
+    } else {
+        err = ERR_OPEN;
+    }
+    FilePopDir();
+    @call MApp::MSG_GEN_APPLICATION_MARK_NOT_BUSY();
+    if (err != ERR_NONE) {
+        FreeBitmap(&photoBm);
+        Enable(@MPrintControl, FALSE);
+        Enable(@MBPrint, FALSE);
+        Enable(@MBRotate, FALSE);
+        Enable(@MRotateTrigger, FALSE);
+        Redraw();
+        ShowError(err);
+        return;
+    }
+    InitFileWriteString(INI_CAT, "Ordner", path);
+    SetView(V_SHEET);
+    Recalc();
+}
+
+/* Neu berechnen, sobald alle schon wartenden Klicks verarbeitet sind. So
+ * wird nach mehrmaligem Druck auf den Pfeil nur einmal gerechnet. */
+static void
+QueueRecalc(void)
+{
+    if (sQueued || !photoBm) return;
+    sQueued = TRUE;
+    @send,forceQueue MPanel::MSG_MP_RECALC();
+}
+
+/***********************************************************************
+ *              HandleKey
+ ***********************************************************************
+ * ZWECK:       Tasten: links/rechts wechselt die Ansicht, F1 Hilfe.
+ * RUECKGABE:   TRUE, wenn die Taste verbraucht ist
+ ***********************************************************************/
+static Boolean
+HandleKey(word ch)
+{
+    if ((ch >> 8) != CS_CONTROL) return FALSE;
+    switch ((byte) ch) {
+    case VC_RIGHT:
+        SetView((sView + 1) % NUM_VIEWS);
+        Redraw();
+        return TRUE;
+    case VC_LEFT:
+        SetView((sView + NUM_VIEWS - 1) % NUM_VIEWS);
+        Redraw();
+        return TRUE;
+    case VC_F1:
+        HelpSendHelpNotification(HT_NORMAL_HELP, "TOC", HELP_FILE);
+        return TRUE;
+    }
+    return FALSE;
+}
+
+/* ---------- Einstellungen in GEOS.INI ---------- */
+
+static void
+ReadSettings(void)
+{
+    static PathName path;
+    word   w, size;
+    DiskHandle disk;
+
+    if (!InitFileReadInteger(INI_CAT, "Farben", &w) &&
+        w >= MIN_COLORS && w <= MAX_COLORS) sWant = w;
+    if (!InitFileReadInteger(INI_CAT, "Feinheit", &w) && w < NUM_DETAILS) sDetail = w;
+    if (!InitFileReadInteger(INI_CAT, "Grau", &w)) sGray = w != 0;
+
+    /* zuletzt benutzter Ordner, falls es ihn noch gibt */
+    path[0] = 0;
+    if (InitFileReadStringBuffer(INI_CAT, "Ordner", path, sizeof(path), &size)) return;
+    FilePushDir();
+    if (FileSetCurrentPath(NullHandle, path)) {
+        disk = FileGetCurrentPath(path, sizeof(path));
+        @call MFileSel::MSG_GEN_PATH_SET(path, disk);
+    }
+    FilePopDir();
+}
+
+static void
+WriteSettings(void)
+{
+    InitFileWriteInteger(INI_CAT, "Farben", sWant);
+    InitFileWriteInteger(INI_CAT, "Feinheit", sDetail);
+    InitFileWriteInteger(INI_CAT, "Grau", sGray);
+    InitFileCommit();
+}
+
+#pragma code_seg()

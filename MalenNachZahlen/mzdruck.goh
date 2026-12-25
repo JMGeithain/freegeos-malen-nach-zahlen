@@ -1,0 +1,89 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   Malen nach Zahlen 1.0 fuer FreeGEOS
+ *  DATEI:     mzdruck.goh  -  die Druckseiten
+ *
+ *  Alle Seiten sind A4 hoch (PAGE_W x PAGE_H Punkt, 1 Punkt = 1/72 Zoll).
+ *
+ ***********************************************************************/
+
+#pragma code_seg("PrintCode")
+
+#define PRT_SUB      16         /* Linien auf 1/16 Punkt genau */
+#define PRT_L        36         /* Satzspiegel */
+#define PRT_R        (PAGE_W - 36)
+#define PRT_T        36
+#define PRT_B        (PAGE_H - 40)
+#define LEG_COLS     3          /* Farbliste: Spalten, Zeilenhoehe */
+#define LEG_ROW      19
+
+/* kleine Fusszeile */
+static void
+PrintFooter(void)
+{
+    static char t[FILE_LONGNAME_LENGTH + 60];
+
+    PText(110, 110, 110);
+    Font(8, FALSE);
+    strcpy(t, STR(@StrFuss));
+    strcat(t, sName);
+    GrDrawText(curGs, PRT_L, PAGE_H - 34, t, 0);
+}
+
+/***********************************************************************
+ *              PrintPicture
+ ***********************************************************************
+ * ZWECK:       Eine Seite mit Bild oben und Farbliste darunter.
+ * AUFGERUFEN:  MSG_PRINT_START_PRINTING
+ * PARAMETER:   done  FALSE: Malvorlage mit Zahlen
+ *                    TRUE:  ausgemaltes Muster
+ *              fill  Farbfelder der Farbliste farbig
+ ***********************************************************************/
+static void
+PrintPicture(Boolean done, Boolean fill)
+{
+    sword leg = (sword) ((numColors + LEG_COLS - 1) / LEG_COLS) * LEG_ROW;
+
+    SetMap(PRT_L, PRT_T, PRT_R - PRT_L, PRT_B - PRT_T - leg - 16, PRT_SUB);
+    mapY = PRT_T;                           /* oben anfangen */
+    if (done) PrintFills();
+    DrawTemplate(sGray, !done);
+    DrawLegend(PRT_L, mapY + mapH + 16, PRT_R - PRT_L, LEG_COLS, LEG_ROW, 11,
+               fill || done);
+    PrintFooter();
+}
+
+/***********************************************************************
+ *              PrintBig
+ ***********************************************************************
+ * ZWECK:       Malvorlage so gross wie das Blatt. Querformate werden um
+ *              90 Grad gedreht gedruckt.
+ * AUFGERUFEN:  MSG_PRINT_START_PRINTING
+ ***********************************************************************/
+static void
+PrintBig(void)
+{
+    GrSaveState(curGs);
+    if (gW > gH) {
+        GrApplyTranslation(curGs, 0, MakeWWFixed(PAGE_H));
+        GrApplyRotation(curGs, MakeWWFixed(90));
+        SetMap(BIG_EDGE, BIG_EDGE, PAGE_H - 2 * BIG_EDGE, PAGE_W - 2 * BIG_EDGE, PRT_SUB);
+    } else {
+        SetMap(BIG_EDGE, BIG_EDGE, PAGE_W - 2 * BIG_EDGE, PAGE_H - 2 * BIG_EDGE, PRT_SUB);
+    }
+    DrawTemplate(sGray, TRUE);
+    GrRestoreState(curGs);
+}
+
+/* Farbliste auf eigener Seite, groesser geschrieben */
+static void
+PrintList(Boolean fill)
+{
+    PText(0, 0, 0);
+    Font(20, TRUE);
+    GrDrawText(curGs, PRT_L, PRT_T, STR(@StrListe), 0);
+    DrawLegend(PRT_L, PRT_T + 44, PRT_R - PRT_L, 2, 30, 14, fill);
+    PrintFooter();
+}
+
+#pragma code_seg()

@@ -1,0 +1,610 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   Malen nach Zahlen 1.0 fuer FreeGEOS
+ *  DATEI:     mzfoto.goh  -  Foto importieren
+ *
+ *  Vom Foto wird nur ein Raster aus gW x gH Zellen gebraucht. Es wird
+ *  deshalb schon beim Lesen Zeile fuer Zeile verkleinert (StartReduce,
+ *  PutPixelRow) und nie ganz im Speicher gehalten. So gehen auch grosse
+ *  Bilder aus Handy oder Kamera.
+ *
+ *    JPG             direkt mit der JPEG-Bibliothek von GEOS (ReadJpeg);
+ *                    sie kann beim Entschluesseln schon verkleinern
+ *    PNG, GIF, WEBP  ueber die "Graphics Import Library", die auch der
+ *                    Browser benutzt (ReadOther)
+ *
+ *  Das Raster liegt als 24-Bit-Bild (photoBm) in einer VM-Hilfsdatei.
+ *
+ ***********************************************************************/
+
+#pragma code_seg("PhotoCode")
+
+/* in JpegErr/jpegerrManager.asm: merkt sich die Stelle, an die die
+ * JPEG-Bibliothek nach einem Fehler zurueckspringt. Rueckgabe 0 = gemerkt,
+ * sonst: gerade nach einem Fehler hierher zurueckgekehrt. */
+extern word set_error_handler(word *context);
+
+/* Mehr Zwischenspeicher als so viel (Byte) wird fuer ein "progressives"
+ * JPEG nicht benutzt; es muss als Ganzes ausgelagert werden. */
+#define MAX_PROGRESSIVE  50000000L
+
+/* ---------- Raster in der Hilfsdatei ---------- */
+
+/* Zeile y des Fotorasters sperren (3 Byte je Zelle: rot, gruen, blau) */
+static const byte *
+LockPhotoRow(word y)
+{
+    void *p;
+    word  size;
+
+    HugeArrayLock(vmf, photoBm, y, &p, &size);
+    return (const byte *) p;
+}
+#define UnlockPhotoRow(p)   HugeArrayUnlock((void *) (p))
+
+/* Leeres 24-Bit-Bild w x h anlegen */
+static VMBlockHandle
+NewBitmap(word w, word h)
+{
+    return GrCreateBitmapRaw(BMF_24BIT | BMT_COMPLEX, w, h, vmf);
+}
+
+static void
+FreeBitmap(VMBlockHandle *bm)
+{
+    if (*bm) VMFreeVMChain(vmf, VMCHAIN_MAKE_FROM_VM_BLOCK(*bm));
+    *bm = NullHandle;
+}
+
+/* ganzzahlige Wurzel */
+static word
+Root(dword v)
+{
+    dword r = 0, b = 0x40000000UL;
+
+    while (b > v) b >>= 2;
+    while (b) {
+        if (v >= r + b) {
+            v -= r + b;
+            r = (r >> 1) + b;
+        } else {
+            r >>= 1;
+        }
+        b >>= 2;
+    }
+    return (word) r;
+}
+
+/***********************************************************************
+ *              SetRaster
+ ***********************************************************************
+ * ZWECK:       Rastergroesse gW x gH zu einem Foto w x h bestimmen:
+ *              gleiches Seitenverhaeltnis, hoechstens MAX_CELLS Zellen
+ *              und MAX_SIDE je Seite, nie groesser als das Foto.
+ * RUECKGABE:   FALSE = Foto zu klein oder zu schmal
+ ***********************************************************************/
+static Boolean
+SetRaster(dword w, dword h)
+{
+    dword gw = w, gh = h;
+
+    if (w < MIN_SIDE || h < MIN_SIDE || w > 30000 || h > 30000) return FALSE;
+    if (gw * gh > MAX_CELLS) {
+        gw = Root((dword) MAX_CELLS * w / h);
+        gh = gw * h / w;
+    }
+    if (gw > MAX_SIDE) {
+        gw = MAX_SIDE;
+        gh = gw * h / w;
+    }
+    if (gh > MAX_SIDE) {
+        gh = MAX_SIDE;
+        gw = gh * w / h;
+    }
+    gW = (word) gw;
+    gH = (word) gh;
+    return gw >= MIN_SIDE && gh >= MIN_SIDE;
+}
+
+/* ---------- Verkleinern beim Lesen ---------- */
+
+static dword redSum[MAX_SIDE][3];       /* Farbsummen der Rasterzeile */
+static word  redCnt[MAX_SIDE];          /* so viele Bildpunkte darin */
+static word  redW, redH;                /* Groesse des gelesenen Bildes */
+static word  redY, redRow;              /* naechste Bildzeile, Rasterzeile */
+
+static void
+StartReduce(word w, word h)
+{
+    redW = w;
+    redH = h;
+    redY = redRow = 0;
+    memset(redSum, 0, sizeof(redSum));
+    memset(redCnt, 0, sizeof(redCnt));
+}
+
+/***********************************************************************
+ *              PutPixelRow
+ ***********************************************************************
+ * ZWECK:       Die naechste Bildzeile verarbeiten. Alle Bildpunkte, die
+ *              in eine Rasterzelle fallen, werden gemittelt.
+ * PARAMETER:   p     redW Bildpunkte
+ *              comp  Byte je Bildpunkt: 1 grau, 3 RGB, 4 CMYK (umgekehrt,
+ *                    wie es Bildbearbeitungen in JPG-Dateien schreiben)
+ ***********************************************************************/
+static void
+PutPixelRow(const byte *p, word comp)
+{
+    word   x, i, c = 0, err = 0;
+    dword *s = redSum[0];
+    void  *v;
+    byte  *q;
+
+    for (x = 0; x < redW; x++, p += comp) {
+        if (comp == 3) {
+            s[0] += p[0];
+            s[1] += p[1];
+            s[2] += p[2];
+        } else if (comp == 1) {
+            s[0] += p[0];
+            s[1] += p[0];
+            s[2] += p[0];
+        } else {
+            for (i = 0; i < 3; i++) s[i] += (word) p[i] * p[3] / 255;
+        }
+        redCnt[c]++;
+        err += gW;
+        if (err >= redW) {                  /* naechste Rasterspalte */
+            err -= redW;
+            c++;
+            s += 3;
+        }
+    }
+    redY++;
+    if (redRow >= gH || (redY < redH &&
+        (word) ((dword) redY * gH / redH) == redRow)) return;
+
+    /* Rasterzeile ist voll: Mittelwerte eintragen */
+    HugeArrayLock(vmf, photoBm, redRow, &v, &x);
+    q = (byte *) v;
+    for (c = 0; c < gW; c++) {
+        for (i = 0; i < 3; i++) *q++ = (byte) (redSum[c][i] / redCnt[c]);
+    }
+    HugeArrayDirty(v);
+    HugeArrayUnlock(v);
+    memset(redSum, 0, sizeof(redSum));
+    memset(redCnt, 0, sizeof(redCnt));
+    redRow++;
+    if (!(redRow & 7)) Progress((word) ((dword) redRow * 100 / gH));
+}
+
+/***********************************************************************
+ *              RotatePhoto
+ ***********************************************************************
+ * ZWECK:       Das Raster um 90 Grad nach rechts drehen.
+ * AUFGERUFEN:  ImportPhoto (Lage laut Kamera), MSG_MP_ROTATE
+ * RUECKGABE:   FALSE = nicht genug Speicher, dann bleibt alles, wie es war
+ * VORGEHEN:    Rot, Gruen und Blau werden nacheinander gedreht, so genuegt
+ *              ein Speicherblock mit einem Byte je Zelle.
+ ***********************************************************************/
+static Boolean
+RotatePhoto(void)
+{
+    MemHandle     mem;
+    VMBlockHandle bm;
+    byte         *b, *q;
+    const byte   *row;
+    void         *v;
+    word          i, x, y, size;
+
+    mem = MemAlloc(gW * gH, HF_SWAPABLE, 0);
+    if (!mem) return FALSE;
+    bm = NewBitmap(gH, gW);
+    if (!bm) {
+        MemFree(mem);
+        return FALSE;
+    }
+    b = (byte *) MemLock(mem);
+    for (i = 0; i < 3; i++) {
+        for (y = 0, q = b; y < gH; y++) {
+            row = LockPhotoRow(y);
+            for (x = 0; x < gW; x++) *q++ = row[x * 3 + i];
+            UnlockPhotoRow(row);
+        }
+        for (y = 0; y < gW; y++) {          /* Spalte y wird Zeile y */
+            HugeArrayLock(vmf, bm, y, &v, &size);
+            q = (byte *) v + i;
+            for (x = gH; x-- > 0; q += 3) *q = b[x * gW + y];
+            HugeArrayDirty(v);
+            HugeArrayUnlock(v);
+        }
+    }
+    MemFree(mem);
+    FreeBitmap(&photoBm);
+    photoBm = bm;
+    x = gW;
+    gW = gH;
+    gH = x;
+    return TRUE;
+}
+
+/* ---------- JPG ---------- */
+
+/* Zahl aus dem EXIF-Teil; big: hoechstes Byte zuerst */
+static word
+ExifWord(const byte *p, Boolean big)
+{
+    return big ? ((word) p[0] << 8) | p[1] : ((word) p[1] << 8) | p[0];
+}
+
+/***********************************************************************
+ *              ExifTurns
+ ***********************************************************************
+ * ZWECK:       Wie wurde die Kamera gehalten? Handys speichern hochkant
+ *              aufgenommene Fotos quer und schreiben die Drehung dazu.
+ * PARAMETER:   file  geoeffnete JPG-Datei, steht danach wieder am Anfang
+ * RUECKGABE:   noetige Vierteldrehungen nach rechts, 0 bis 3
+ * VORGEHEN:    Am Dateianfang steht im Abschnitt FF E1 "Exif" eine Liste
+ *              von Eintraegen zu 12 Byte. Eintrag 0x112 ist die Lage:
+ *              3 = auf dem Kopf, 6 = nach rechts, 8 = nach links drehen.
+ ***********************************************************************/
+static word
+ExifTurns(FileHandle file)
+{
+    static byte buf[1024];
+    const byte *t;
+    word        n, i, o, k, turns = 0;
+    Boolean     big;
+
+    memset(buf, 0, sizeof(buf));
+    FilePos(file, 0, FILE_POS_START);
+    n = FileRead(file, buf, sizeof(buf), FALSE);
+    FilePos(file, 0, FILE_POS_START);
+    if (n != sizeof(buf)) return 0;         /* so kleine haben kein EXIF */
+
+    /* Abschnitt suchen: FF, Kennung, Laenge */
+    for (o = 2; o < 512 && buf[o] == 0xff; o += ExifWord(buf + o + 2, TRUE) + 2) {
+        if (buf[o + 1] != 0xe1 || memcmp(buf + o + 4, "Exif", 4)) {
+            if (ExifWord(buf + o + 2, TRUE) > 512) break;
+            continue;
+        }
+        t = buf + o + 10;
+        big = (t[0] == 'M');
+        i = ExifWord(t + (big ? 6 : 4), big);   /* Anfang der Liste */
+        if (i > 256) break;
+        n = ExifWord(t + i, big);
+        for (i += 2; n; n--, i += 12) {
+            if (o + 10 + i + 12 > sizeof(buf)) break;
+            if (ExifWord(t + i, big) != 0x112) continue;
+            k = ExifWord(t + i + 8, big);
+            turns = k == 3 ? 2 : k == 6 ? 1 : k == 8 ? 3 : 0;
+            break;
+        }
+        break;
+    }
+    return turns;
+}
+
+/* Warnungen der JPEG-Bibliothek nicht als englisches Fenster zeigen */
+static void _pascal _export
+JpegQuiet(j_common_ptr cinfo)
+{
+    (void) cinfo;
+}
+
+/***********************************************************************
+ *              ScaleWorks
+ ***********************************************************************
+ * ZWECK:       Kann die Bibliothek mit der eingestellten Verkleinerung
+ *              (scale_denom) richtig umgehen?
+ * AUFGERUFEN:  ReadJpeg
+ * VORGEHEN:    IJGJPEG 6.1 liefert falsche Werte, wenn die Bloecke zu
+ *              4 x 4 statt 8 x 8 Punkten entschluesselt werden (Funktion
+ *              jpeg_idct_4x4). Das betrifft die Verkleinerung auf 1/2 und
+ *              bei vielen Fotos die Farbanteile auch bei 1/4.
+ ***********************************************************************/
+static Boolean
+ScaleWorks(struct jpeg_decompress_struct *ci)
+{
+    word i;
+
+    jpeg_calc_output_dimensions(ci);
+    for (i = 0; i < ci->num_components; i++) {
+        if (ci->comp_info[i].DCT_scaled_size == 4) return FALSE;
+    }
+    return TRUE;
+}
+
+/***********************************************************************
+ *              ReadJpeg
+ ***********************************************************************
+ * ZWECK:       JPG-Datei lesen und als Raster in photoBm ablegen.
+ * AUFGERUFEN:  ImportPhoto
+ * PARAMETER:   file  geoeffnete Datei
+ * RUECKGABE:   ERR_...
+ * VORGEHEN:    Die Bibliothek kann verkleinert auf 1/8, 1/4
+ *              oder 1/2 entschluesseln, das geht viel schneller. Bei einem Fehler
+ *              kehrt sie nicht zurueck, sondern springt zu
+ *              set_error_handler. Alles, was dann noch gebraucht wird,
+ *              ist deshalb static und nicht auf dem Stapel.
+ ***********************************************************************/
+static word
+ReadJpeg(FileHandle file)
+{
+    static struct jpeg_decompress_struct ci;
+    static struct jpeg_error_mgr         jerr;
+    static FILE     *fp;
+    static MemHandle rowMem;
+    static word      result, ctx;
+    static JSAMPROW  row;
+
+    rowMem = NullHandle;
+    result = ERR_FORMAT;
+    fp = fdopen(file, "r");
+    if (!fp) return ERR_MEMORY;
+    memset(&ci, 0, sizeof(ci));
+    ci.err = jpeg_std_error(&jerr);
+    jerr.output_message = (void *) JpegQuiet;
+    ctx = 0;
+    if (set_error_handler(&ctx)) {          /* Fehler beim Lesen */
+        jpeg_set_error_handler_context((j_common_ptr) &ci, 0);
+        if (rowMem) MemFree(rowMem);
+        fdclose(fp);
+        /* fast fertig: das bisher Gelesene genuegt */
+        return (redRow > gH / 2 && result == ERR_NONE) ? ERR_NONE : ERR_FORMAT;
+    }
+    if (!ctx) {
+        fdclose(fp);
+        return ERR_MEMORY;
+    }
+    jpeg_set_error_handler_context((j_common_ptr) &ci, ctx);
+
+    jpeg_create_decompress(&ci);
+    jpeg_stdio_src(&ci, fp);
+    jpeg_read_header(&ci, TRUE);
+    redRow = 0;
+    if (!SetRaster(ci.image_width, ci.image_height)) {
+        result = ERR_SIZE;
+    } else if (ci.progressive_mode && (dword) ci.image_width * ci.image_height *
+               ci.num_components * 2 > MAX_PROGRESSIVE) {
+        result = ERR_BIG;
+    } else {
+        /* so stark verkleinern wie moeglich, aber nie unter das Raster */
+        ci.scale_num = 1;
+        for (ci.scale_denom = 8; ci.scale_denom > 1; ci.scale_denom >>= 1) {
+            if (ci.image_width / ci.scale_denom >= gW &&
+                ci.image_height / ci.scale_denom >= gH && ScaleWorks(&ci)) break;
+        }
+        ci.dct_method = JDCT_IFAST;
+        ci.do_fancy_upsampling = FALSE;
+        FreeBitmap(&photoBm);
+        photoBm = NewBitmap(gW, gH);
+        jpeg_start_decompress(&ci);
+        rowMem = MemAlloc((word) (ci.output_width * ci.output_components),
+                          HF_SWAPABLE, 0);
+        if (!rowMem || !photoBm) {
+            result = ERR_MEMORY;
+        } else {
+            row = (JSAMPROW) MemLock(rowMem);
+            result = ERR_NONE;
+            StartReduce((word) ci.output_width, (word) ci.output_height);
+            while (ci.output_scanline < ci.output_height) {
+                if (!jpeg_read_scanlines(&ci, &row, 1)) break;
+                PutPixelRow((const byte *) row, ci.output_components);
+            }
+        }
+        if (rowMem) MemFree(rowMem);
+        rowMem = NullHandle;
+    }
+    jpeg_set_error_handler_context((j_common_ptr) &ci, 0);
+    jpeg_destroy_decompress(&ci);
+    fdclose(fp);
+    return result;
+}
+
+/* ---------- PNG, GIF, WEBP ---------- */
+
+/* Die Import-Bibliothek fragt vor jedem Bild, ob der Speicher reicht. Sie
+ * erwartet dafuer einen Block mit dem Rest und dem Hoechstwert in Byte. */
+typedef struct {
+    dword amount, maximum;
+} MemBudget;
+
+/***********************************************************************
+ *              UseImportLib
+ ***********************************************************************
+ * ZWECK:       "Graphics Import Library" aus SYSTEM\IMPEX laden.
+ * RUECKGABE:   Geode oder NullHandle, wenn sie fehlt
+ ***********************************************************************/
+static GeodeHandle
+UseImportLib(void)
+{
+    static const char * const names[] = {
+        "Graphics Import Library", "EC Graphics Import Library"
+    };
+    GeodeHandle    lib = NullHandle;
+    GeodeLoadError err;
+    word           i;
+
+    FilePushDir();
+    FileSetStandardPath(SP_IMPORT_EXPORT_DRIVERS);
+    for (i = 0; i < 2 && !lib; i++) {
+        lib = GeodeUseLibrary((char *) names[i], MIME_DRV_PROTOMAJOR, 1, &err);
+    }
+    FilePopDir();
+    return lib;
+}
+
+/***********************************************************************
+ *              ReduceBitmap
+ ***********************************************************************
+ * ZWECK:       Ein GEOS-Bild (1, 4, 8 oder 24 Bit je Punkt) zum Raster
+ *              verkleinern.
+ * PARAMETER:   bm  Bild in vmf, nicht gepackt
+ * RUECKGABE:   ERR_...
+ * VORGEHEN:    Jede Bildzeile wird erst in RGB umgesetzt. Hat das Bild
+ *              eine Maske (vor den Farben, 1 Bit je Punkt), werden die
+ *              durchsichtigen Stellen weiss.
+ ***********************************************************************/
+static word
+ReduceBitmap(VMBlockHandle bm)
+{
+    static RGBValue pl[256];
+    EditableBitmap *eb;
+    MemHandle       mem, rowMem;
+    word            w, h, x, y, size, type, fmt, n, v, mask;
+    const byte     *p, *m;
+    byte           *row, *q;
+    void           *ptr;
+
+    /* Kopf lesen: Groesse, Art, Farbtabelle */
+    eb = (EditableBitmap *) VMLock(vmf, bm, &mem);
+    w = eb->EB_bm.CB_simple.B_width;
+    type = eb->EB_bm.CB_simple.B_type;
+    fmt = type & BMT_FORMAT;
+    memset(pl, 0, sizeof(pl));
+    if ((fmt == BMF_4BIT || fmt == BMF_8BIT) && (type & BMT_PALETTE)) {
+        p = (const byte *) &eb->EB_bm + eb->EB_bm.CB_palette;
+        n = *(const word *) p;
+        memcpy(pl, p + 2, (n > 256 ? 256 : n) * sizeof(RGBValue));
+    } else {                                /* keine: die von GEOS */
+        n = fmt == BMF_4BIT ? 16 : 256;
+        for (x = 0; x < n; x++) {
+            dword c = GrMapColorIndex(NullHandle, (Color) x);
+            pl[x].RGB_red = RGB_RED(c);
+            pl[x].RGB_green = RGB_GREEN(c);
+            pl[x].RGB_blue = RGB_BLUE(c);
+        }
+    }
+    VMUnlock(mem);
+    h = (word) HugeArrayGetCount(vmf, bm);
+    if (fmt > BMF_24BIT) return ERR_FORMAT;
+    if (w > 20000 || !SetRaster(w, h)) return ERR_SIZE;
+    FreeBitmap(&photoBm);
+    photoBm = NewBitmap(gW, gH);
+    rowMem = MemAlloc(w * 3, HF_SWAPABLE, 0);
+    if (!rowMem || !photoBm) {
+        if (rowMem) MemFree(rowMem);
+        return ERR_MEMORY;
+    }
+    row = (byte *) MemLock(rowMem);
+    mask = (type & BMT_MASK) ? (w + 7) / 8 : 0;
+    StartReduce(w, h);
+    for (y = 0; y < h; y++) {
+        HugeArrayLock(vmf, bm, y, &ptr, &size);
+        m = (const byte *) ptr;
+        p = m + mask;
+        for (x = 0, q = row; x < w; x++, q += 3) {
+            if (mask && !(m[x >> 3] & (0x80 >> (x & 7)))) {
+                q[0] = q[1] = q[2] = 255;
+            } else if (fmt == BMF_24BIT) {
+                memcpy(q, p + x * 3, 3);
+            } else if (fmt == BMF_MONO) {   /* 1 = schwarz */
+                q[0] = q[1] = q[2] = (p[x >> 3] & (0x80 >> (x & 7))) ? 0 : 255;
+            } else {
+                v = fmt == BMF_8BIT ? p[x] : (x & 1) ? p[x >> 1] & 15 : p[x >> 1] >> 4;
+                q[0] = pl[v].RGB_red;
+                q[1] = pl[v].RGB_green;
+                q[2] = pl[v].RGB_blue;
+            }
+        }
+        HugeArrayUnlock(ptr);
+        PutPixelRow(row, 3);
+    }
+    MemFree(rowMem);
+    return ERR_NONE;
+}
+
+/***********************************************************************
+ *              ReadOther
+ ***********************************************************************
+ * ZWECK:       PNG, GIF oder WEBP ueber die Import-Bibliothek lesen.
+ * AUFGERUFEN:  ImportPhoto; der Ordner der Datei ist eingestellt
+ * PARAMETER:   name  Dateiname
+ *              mime  z. B. "image/png"; stimmt die Endung nicht, probiert
+ *                    die Bibliothek die anderen Arten selbst
+ * RUECKGABE:   ERR_...
+ ***********************************************************************/
+static word
+ReadOther(char *name, char *mime)
+{
+    ImageAdditionalData iad;
+    MimeStatus          status;
+    GeodeHandle         lib;
+    MemHandle           budget, mem;
+    MemBudget          *mb;
+    VMBlockHandle       bm, bm2;
+    EditableBitmap     *eb;
+    void               *entry;
+    dword               used = 0;
+    byte                compact;
+    word                result = ERR_FORMAT;
+
+    lib = UseImportLib();
+    if (!lib) return ERR_LIB;
+    budget = MemAlloc(sizeof(MemBudget), HF_SHARABLE | HF_SWAPABLE, 0);
+    if (!budget) {
+        GeodeFreeLibrary(lib);
+        return ERR_MEMORY;
+    }
+    mb = (MemBudget *) MemLock(budget);
+    mb->amount = mb->maximum = 40000000UL;
+    MemUnlock(budget);
+    status.MS_mimeFlags = 0;
+    iad.IAD_type = IAD_TYPE_BITMAP;
+    entry = ProcGetLibraryEntry(lib, MIME_ENTRY_GRAPHIC_EX);
+    bm = ((pcfm_MimeDrvGraphicEx *) ProcCallFixedOrMovable_pascal)(
+             mime, name, vmf, &iad, MIME_RES_24_BIT, budget, &used, &status, NULL,
+             MIME_GREX_NO_ANIMATIONS | MIME_GREX_NO_SCANLINE_COMPRESS, entry);
+    if (bm && iad.IAD_type == IAD_TYPE_BITMAP) {
+        eb = (EditableBitmap *) VMLock(vmf, bm, &mem);
+        compact = eb->EB_bm.CB_simple.B_compact;
+        VMUnlock(mem);
+        if (compact != BMC_UNCOMPACTED) {
+            bm2 = GrUncompactBitmap(vmf, bm, vmf);
+            FreeBitmap(&bm);
+            bm = bm2;
+        }
+        if (bm) result = ReduceBitmap(bm);
+    }
+    FreeBitmap(&bm);
+    MemFree(budget);
+    GeodeFreeLibrary(lib);
+    return result;
+}
+
+/***********************************************************************
+ *              ImportPhoto
+ ***********************************************************************
+ * ZWECK:       Ein Foto lesen; danach steht das Raster in photoBm.
+ * AUFGERUFEN:  LoadPhoto (mzablauf.goh); der Ordner ist eingestellt
+ * PARAMETER:   name  Dateiname
+ * RUECKGABE:   ERR_...
+ * VORGEHEN:    JPG wird am Inhalt erkannt (FF D8), nicht an der Endung.
+ ***********************************************************************/
+static word
+ImportPhoto(char *name)
+{
+    static byte head[4];
+    FileHandle  file;
+    word        turns, result;
+
+    file = FileOpen(name, FILE_ACCESS_R | FILE_DENY_W);
+    if (!file) return ERR_OPEN;
+    memset(head, 0, sizeof(head));
+    FileRead(file, head, 4, FALSE);
+    if (head[0] == 0xff && head[1] == 0xd8) {
+        turns = ExifTurns(file);
+        result = ReadJpeg(file);
+        FileClose(file, FALSE);
+        while (result == ERR_NONE && turns--) RotatePhoto();
+        return result;
+    }
+    FileClose(file, FALSE);
+    if (head[0] == 'G') return ReadOther(name, "image/gif");
+    if (head[0] == 'R') return ReadOther(name, "image/webp");
+    if (head[0] == 0x89) return ReadOther(name, "image/png");
+    return ERR_FORMAT;
+}
+
+#pragma code_seg()

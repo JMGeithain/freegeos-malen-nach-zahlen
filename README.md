@@ -1,0 +1,72 @@
+# Malen nach Zahlen für FreeGEOS
+
+Macht aus einem Foto eine schwarz-weiße Malvorlage zum Ausdrucken: Umrisse mit
+Zahlen und dazu eine Liste der Farben.
+
+![Foto](bilder/foto.png)
+![Vorlage](bilder/vorlage.png)
+![Ausdruck](bilder/ausdruck.png)
+
+## Installation
+
+`fertig/MALNZ.GEO` in den Ordner `WORLD` kopieren und **Malen nach Zahlen**
+öffnen. `MALNZEC.GEO` ist die Fehlerprüf-Version für ein EC-System.
+
+## Bedienung
+
+1. **Foto importieren** (Strg+O): JPG, PNG, GIF oder WEBP. Hochkant
+   aufgenommene Handyfotos werden von selbst gedreht, sonst hilft *Drehen*
+   (Strg+R).
+2. **Farben** (4 bis 24) und **Feinheit** (grob, mittel, fein) wählen. Die
+   Vorlage wird jedes Mal neu berechnet. Kommen Farben nach dem Glätten nicht
+   mehr vor, sind es am Ende ein paar weniger.
+3. Mit *Foto*, *Vorlage* und *Ausgemalt* (oder ← →) vergleichen.
+4. **Drucken** (Strg+P). Im Druckdialog ankreuzen:
+   - Malvorlage mit Farbliste (eine Seite)
+   - Malvorlage blattfüllend, Farbliste extra (zwei Seiten; Querformate
+     werden gedreht)
+   - Ausgemaltes Bild als Muster
+   - Farbfelder der Farbliste farbig drucken – sonst bleiben sie leer, um die
+     eigenen Stifte auszuprobieren
+
+Als Papier im Druckdialog A4 einstellen. *Optionen → Graue Linien und Zahlen*
+druckt heller, dann verschwinden sie unter der Farbe.
+
+## Grenzen
+
+- JPG: bis 30000 Punkte je Seite; getestet mit 12 Megapixeln. „Progressiv“
+  gespeicherte JPGs gehen nur bis etwa 8 Megapixel.
+- PNG, GIF und WEBP liest die *Graphics Import Library* von FreeGEOS. Sie
+  nimmt PNG nur bis etwa 1500 bis 2000 Punkte Breite. Größere als JPG speichern.
+- Die Farbnamen sind die ähnlichsten aus einer Liste von 60.
+
+## Quelltext
+
+| Datei | Inhalt |
+|---|---|
+| `malnz.goc` | Klassen, Menüs, Dialoge, Zustand, Nachrichten – hier anfangen |
+| `mzfoto.goh` | Foto lesen und zu einem Raster verkleinern |
+| `mzrech.goh` | Farben suchen, Flächen bilden, Platz für die Zahlen |
+| `mzlinie.goh` | Umrisse als glatte Linien |
+| `mzseite.goh` | Zeichnen, Farbliste, Bildschirm |
+| `mzdruck.goh` | Druckseiten |
+| `mzablauf.goh` | Ablauf, Farbnamen, Einstellungen |
+| `JpegErr/` | Fehlerausgang der JPEG-Bibliothek (aus dem PDF-Viewer von FreeGEOS) |
+
+## Bauen
+
+```
+copy MalenNachZahlen %LOCAL_ROOT%\Appl\MalenNachZahlen
+cd %LOCAL_ROOT%\Appl\MalenNachZahlen
+mkmf
+pmake depend
+pmake malnzec.geo
+pmake malnz.geo
+```
+
+`pmake depend` meldet dabei `file "JpegErr", line 1: parse error`; das ist ohne
+Folgen. Kennung `MALZ`, Hersteller-ID 16506.
+
+Beispielfoto: Katze „Chelsea“ von Stéfan van der Walt (CC0).
+
+2026 © Johannes Möller, Syhra – Apache-Lizenz 2.0

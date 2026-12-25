@@ -1,0 +1,24 @@
+MALEN NACH ZAHLEN 1.0 FšR FREEGEOS
+==================================
+
+Macht aus einem Foto eine schwarz-weiáe Malvorlage zum Ausdrucken.
+
+INSTALLATION
+  MALNZ.GEO in den Ordner WORLD kopieren und "Malen nach Zahlen" ”ffnen.
+  Einstellungen: GEOS.INI, Abschnitt [Malen nach Zahlen]
+
+SO GEHT ES
+  1. Foto importieren (JPG, PNG, GIF, WEBP)
+  2. Zahl der Farben und Feinheit w„hlen
+  3. Drucken; als Papier A4 einstellen
+
+TASTEN
+  Strg+O  Foto importieren     Pfeil links/rechts  Ansicht wechseln
+  Strg+R  Foto drehen          Strg+P              Drucken
+  F1      Hilfe
+
+HILFE
+  Hilfedatei "Malen nach Zahlen Hilfe" (USERDATA\HELP), Kontext TOC.
+  Vorschlag: HILFE\HILFE-VORSCHLAG.TXT
+
+2026 (c) Johannes M”ller, Syhra - Apache-Lizenz 2.0

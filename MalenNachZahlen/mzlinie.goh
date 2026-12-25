@@ -1,0 +1,196 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   Malen nach Zahlen 1.0 fuer FreeGEOS
+ *  DATEI:     mzlinie.goh  -  Umrisse als glatte Linienzuege
+ *
+ *  Zwischen zwei Zellen mit verschiedener Farbe verlaeuft eine Kante.
+ *  Einfach gezeichnet ergaeben die Kanten Treppen. Deshalb werden sie zu
+ *  Linienzuegen verbunden - von einer Verzweigung bis zur naechsten -
+ *  und dann geglaettet. Verzweigungen bleiben, wo sie sind, so schliessen
+ *  alle Flaechen sauber aneinander.
+ *
+ *  Merker in idx: Ist IDX_LEFT gesetzt, muss die Kante links von der
+ *  Zelle noch gezeichnet werden, bei IDX_TOP die Kante darueber.
+ *
+ ***********************************************************************/
+
+#pragma code_seg("LineCode")
+
+#define IDX_LEFT     0x80
+#define IDX_TOP      0x40
+#define MAX_POINTS   1400       /* laengere Linienzuege werden geteilt */
+#define SUB          16         /* Feinheit: 1/16 Zelle */
+
+/* Richtungen */
+#define DIR_RIGHT    0
+#define DIR_DOWN     1
+#define DIR_LEFT     2
+#define DIR_UP       3
+
+static sword chX[MAX_POINTS], chY[MAX_POINTS];  /* aktueller Linienzug */
+static word  chN;
+
+/* Alle Kanten zum Zeichnen vormerken */
+static void
+MarkEdges(void)
+{
+    word  x, y;
+    byte *p = idx, c;
+
+    for (y = 0; y < gH; y++) {
+        for (x = 0; x < gW; x++, p++) {
+            c = *p & IDX_COLOR;
+            *p = c;
+            if (x && (p[-1] & IDX_COLOR) != c) *p |= IDX_LEFT;
+            if (y && (p[-(sword) gW] & IDX_COLOR) != c) *p |= IDX_TOP;
+        }
+    }
+}
+
+/***********************************************************************
+ *              EdgeAt
+ ***********************************************************************
+ * ZWECK:       Zelle und Merker der Kante finden, die am Gitterpunkt
+ *              x/y in Richtung dir beginnt.
+ * PARAMETER:   bit  hier kommt IDX_LEFT oder IDX_TOP hinein
+ * RUECKGABE:   Stelle in idx, 0xffff = Bildrand, dort gibt es keine
+ ***********************************************************************/
+static word
+EdgeAt(word x, word y, word dir, byte *bit)
+{
+    if (dir == DIR_LEFT) {
+        if (!x) return 0xffff;
+        x--;
+    }
+    if (dir == DIR_UP) {
+        if (!y) return 0xffff;
+        y--;
+    }
+    if (dir & 1) {                          /* senkrecht */
+        if (!x || x >= gW || y >= gH) return 0xffff;
+        *bit = IDX_LEFT;
+    } else {
+        if (!y || y >= gH || x >= gW) return 0xffff;
+        *bit = IDX_TOP;
+    }
+    return y * gW + x;
+}
+
+/* Endet hier ein Linienzug? Am Bildrand und ueberall dort, wo sich nicht
+ * genau zwei Kanten treffen. */
+static Boolean
+IsEnd(word x, word y)
+{
+    const byte *p;
+    byte a, b, c, d;
+
+    if (!x || !y || x >= gW || y >= gH) return TRUE;
+    p = idx + (y * gW + x);
+    a = p[-(sword) gW - 1] & IDX_COLOR;     /* a b   die vier Zellen */
+    b = p[-(sword) gW] & IDX_COLOR;         /* c d   um den Punkt    */
+    c = p[-1] & IDX_COLOR;
+    d = p[0] & IDX_COLOR;
+    return ((a != b) + (c != d) + (a != c) + (b != d)) != 2;
+}
+
+/***********************************************************************
+ *              SmoothChain
+ ***********************************************************************
+ * ZWECK:       Den Linienzug glaetten: Jeder Punkt rueckt viermal in die
+ *              Mitte zwischen sich und seinen Nachbarn (Gewichte 1 2 1).
+ * PARAMETER:   closed  TRUE: Ring; der letzte Punkt gleicht dem ersten
+ ***********************************************************************/
+static void
+SmoothChain(sword *v, word n, Boolean closed)
+{
+    word  k, i;
+    sword prev, cur, first;
+
+    for (k = 0; k < 4; k++) {
+        prev = closed ? v[n - 2] : v[0];
+        first = v[0];
+        if (closed) v[0] = (prev + 2 * first + v[1] + 2) >> 2;
+        prev = first;
+        for (i = 1; i + 1 < n; i++) {
+            cur = v[i];
+            /* v[n-1] ist beim Ring noch der alte erste Punkt */
+            v[i] = (prev + 2 * cur + v[i + 1] + 2) >> 2;
+            prev = cur;
+        }
+        if (closed) v[n - 1] = v[0];
+    }
+}
+
+/***********************************************************************
+ *              TraceChain
+ ***********************************************************************
+ * ZWECK:       Einem Linienzug vom Punkt x/y in Richtung dir bis zu
+ *              seinem Ende folgen und ihn zeichnen.
+ * AUFGERUFEN:  DrawOutlines
+ ***********************************************************************/
+static void
+TraceChain(word x, word y, word dir)
+{
+    word    x0 = x, y0 = y, o, i;
+    byte    bit;
+    Boolean closed;
+
+    chX[0] = (sword) x * SUB;
+    chY[0] = (sword) y * SUB;
+    chN = 1;
+    for (;;) {
+        o = EdgeAt(x, y, dir, &bit);
+        idx[o] &= ~bit;                     /* Kante ist erledigt */
+        if (dir == DIR_RIGHT) x++;
+        else if (dir == DIR_LEFT) x--;
+        else if (dir == DIR_DOWN) y++;
+        else y--;
+        chX[chN] = (sword) x * SUB;
+        chY[chN] = (sword) y * SUB;
+        chN++;
+        if (IsEnd(x, y) || chN >= MAX_POINTS) break;
+        for (i = 0; i < 4; i++) {           /* wo geht es weiter? */
+            o = EdgeAt(x, y, i, &bit);
+            if (o != 0xffff && (idx[o] & bit)) break;
+        }
+        if (i == 4) break;                  /* Ring geschlossen */
+        dir = i;
+    }
+    closed = (x == x0 && y == y0 && chN > 4 && !IsEnd(x, y));
+    SmoothChain(chX, chN, closed);
+    SmoothChain(chY, chN, closed);
+    PlotChain();
+}
+
+/***********************************************************************
+ *              DrawOutlines
+ ***********************************************************************
+ * ZWECK:       Alle Umrisse zeichnen. idx muss gesperrt sein. Zuerst die
+ *              Linienzuege, die an einer Verzweigung oder am Bildrand
+ *              beginnen; was dann uebrig ist, sind Ringe.
+ * AUFGERUFEN:  Bildschirm (mzseite.goh) und Drucker (mzdruck.goh)
+ ***********************************************************************/
+static void
+DrawOutlines(void)
+{
+    word x, y, i, o, pass;
+    byte bit;
+
+    MarkEdges();
+    for (pass = 0; pass < 2; pass++) {
+        for (y = 0; y <= gH; y++) {
+            for (x = 0; x <= gW; x++) {
+                for (i = 0; i < 4; i++) {
+                    o = EdgeAt(x, y, i, &bit);
+                    if (o == 0xffff || !(idx[o] & bit)) continue;
+                    if (!pass && !IsEnd(x, y)) break;
+                    TraceChain(x, y, i);
+                }
+            }
+        }
+    }
+    /* zwischen den Zeichnungen steht in idx nur die Farbnummer */
+    for (o = 0, i = gW * gH; o < i; o++) idx[o] &= IDX_COLOR;
+}
+
+#pragma code_seg()

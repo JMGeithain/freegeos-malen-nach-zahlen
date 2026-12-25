@@ -1,0 +1,634 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   Malen nach Zahlen 1.0 fuer FreeGEOS
+ *  DATEI:     mzrech.goh  -  aus dem Foto wird die Malvorlage berechnet
+ *
+ *  Das Foto liegt schon als Raster aus gW x gH Zellen vor (mzfoto.goh).
+ *  Hier entsteht daraus fuer jede Zelle eine Farbnummer (Feld idx):
+ *
+ *    1. FindPalette   die wichtigsten Farben des Fotos suchen
+ *    2. AssignCells   jede Zelle bekommt die naechste dieser Farben
+ *    3. SmoothCells   ausgefranste Raender glaetten (haeufigste Farbe)
+ *    4. DropSmall     zu kleine und zu schmale Flaechen auffuellen
+ *    5. SortPalette   unbenutzte Farben weg, Rest von hell nach dunkel
+ *    6. PlaceNumbers  je Flaeche die breiteste Stelle fuer die Zahl
+ *
+ *  Gerechnet wird nur mit ganzen Zahlen, damit es ohne Coprozessor geht.
+ *
+ ***********************************************************************/
+
+#pragma code_seg("CalcCode")
+
+#define IDX_COLOR    0x3f       /* Farbnummer in einer Zelle */
+#define IDX_BIG      0x80       /* DropSmall: gehoert zu grosser Flaeche */
+#define IDX_QUEUED   0x40       /* DropSmall: steht in der Warteschlange */
+
+#define MAX_SAMPLES  1800       /* Stichprobe fuer die Farbsuche */
+#define MAX_QUEUE    3000       /* mehr Zellen: Flaeche ist sicher gross */
+#define MAX_LABELS   3000       /* vorlaeufige Flaechen in PlaceNumbers */
+#define MEMO_SIZE    2048       /* Merktabelle fuer AssignCells */
+
+/* Das Feld idx sperren und freigeben. Jeder Schritt macht das fuer sich,
+ * damit GEOS den grossen Block dazwischen verschieben kann. */
+#define LockIdx()    (idx = (byte *) MemLock(idxH))
+#define UnlockIdx()  MemUnlock(idxH)
+
+/* Vorlaeufige Flaeche in PlaceNumbers. Zeigt parent nicht auf sich
+ * selbst, gehoert sie zu einer anderen. */
+typedef struct {
+    word parent;
+    word x, y, len;             /* breiteste Stelle: len Zellen ab x */
+    byte dist, color;           /* Abstand zum Rand, Farbe */
+} Label;
+
+/***********************************************************************
+ *              ColorDist
+ ***********************************************************************
+ * ZWECK:       Wie verschieden sind zwei Farben? Gruen zaehlt am meisten,
+ *              Rot am wenigsten - ungefaehr so, wie das Auge es sieht.
+ * RUECKGABE:   0 = gleich, hoechstens 585225
+ ***********************************************************************/
+static dword
+ColorDist(byte r, byte g, byte b, const byte *p)
+{
+    sword dr = (sword) r - p[0], dg = (sword) g - p[1], db = (sword) b - p[2];
+
+    return (dword) (word) (dr * dr) * 2 + (dword) (word) (dg * dg) * 4 +
+           (dword) (word) (db * db) * 3;
+}
+
+/* Nummer der Palettenfarbe, die r/g/b am naechsten kommt */
+static byte
+NearestColor(byte r, byte g, byte b)
+{
+    dword d, best = 0xffffffffUL;
+    word  i;
+    byte  n = 0;
+
+    for (i = 0; i < numColors; i++) {
+        d = ColorDist(r, g, b, pal[i]);
+        if (d < best) {
+            best = d;
+            n = (byte) i;
+        }
+    }
+    return n;
+}
+
+/***********************************************************************
+ *              FindPalette
+ ***********************************************************************
+ * ZWECK:       want Farben suchen, die das Foto am besten wiedergeben.
+ * AUFGERUFEN:  CalcTemplate
+ * RUECKGABE:   FALSE = nicht genug Speicher; sonst pal[], numColors
+ * VORGEHEN:    Aus einer Stichprobe wird zuerst der Mittelwert genommen,
+ *              dann immer die Farbe, die am weitesten von allen bisherigen
+ *              entfernt ist. So gehen kleine bunte Dinge nicht unter.
+ *              Danach rueckt jede Farbe mehrmals in die Mitte der Punkte,
+ *              die ihr am naechsten liegen (k-Means-Verfahren).
+ ***********************************************************************/
+static Boolean
+FindPalette(word want)
+{
+    static dword sum[MAX_COLORS][3];
+    static word  cnt[MAX_COLORS];
+    MemHandle    mem, memD;
+    byte        *s, *p;
+    word        *far_;                      /* Abstand zur naechsten Farbe */
+    const byte  *row;
+    word         n = 0, x, y, i, k, c, far1;
+    word         step = 1;
+    dword        d, dmax;
+
+    while (((dword) gW / step + 1) * (gH / step + 1) > MAX_SAMPLES) step++;
+    mem = MemAlloc(MAX_SAMPLES * 3, HF_SWAPABLE, 0);
+    if (!mem) return FALSE;
+    memD = MemAlloc(MAX_SAMPLES * 2, HF_SWAPABLE, 0);
+    if (!memD) {
+        MemFree(mem);
+        return FALSE;
+    }
+    s = (byte *) MemLock(mem);
+    far_ = (word *) MemLock(memD);
+    memset(sum, 0, sizeof(sum));
+    p = s;
+    for (y = step / 2; y < gH; y += step) {
+        row = LockPhotoRow(y);
+        for (x = (y / step & 1) ? step - 1 : 0; x < gW; x += step) {
+            if (n >= MAX_SAMPLES) break;
+            for (i = 0; i < 3; i++) {
+                p[i] = row[x * 3 + i];
+                sum[0][i] += p[i];
+            }
+            p += 3;
+            n++;
+        }
+        UnlockPhotoRow(row);
+    }
+
+    /* Anfangsfarben: Mittelwert, dann jeweils die entfernteste */
+    for (i = 0; i < 3; i++) pal[0][i] = (byte) (sum[0][i] / n);
+    numColors = 1;
+    for (i = 0; i < n; i++) far_[i] = 0xffff;
+    while (numColors < want) {
+        far1 = 0;
+        dmax = 0;
+        for (i = 0, p = s; i < n; i++, p += 3) {
+            d = ColorDist(p[0], p[1], p[2], pal[numColors - 1]) >> 4;
+            if (d < far_[i]) far_[i] = (word) d;
+            if (far_[i] > dmax) {
+                dmax = far_[i];
+                far1 = i;
+            }
+        }
+        if (dmax < 6) break;                /* mehr Farben gibt es nicht */
+        for (i = 0; i < 3; i++) pal[numColors][i] = s[far1 * 3 + i];
+        numColors++;
+    }
+
+    /* Farben in die Mitte ihrer Punkte ruecken */
+    for (k = 0; k < 10; k++) {
+        memset(sum, 0, sizeof(sum));
+        memset(cnt, 0, sizeof(cnt));
+        for (i = 0, p = s; i < n; i++, p += 3) {
+            c = NearestColor(p[0], p[1], p[2]);
+            sum[c][0] += p[0];
+            sum[c][1] += p[1];
+            sum[c][2] += p[2];
+            cnt[c]++;
+        }
+        for (c = 0; c < numColors; c++) {
+            if (!cnt[c]) continue;
+            for (i = 0; i < 3; i++) pal[c][i] = (byte) ((sum[c][i] + cnt[c] / 2) / cnt[c]);
+        }
+        Progress(5 + k * 2);
+    }
+    MemFree(memD);
+    MemFree(mem);
+    return TRUE;
+}
+
+/***********************************************************************
+ *              AssignCells
+ ***********************************************************************
+ * ZWECK:       Jeder Zelle die naechste Palettenfarbe geben.
+ * AUFGERUFEN:  CalcTemplate
+ * VORGEHEN:    Das Foto wird vorher leicht weichgezeichnet (3 x 3 Zellen,
+ *              Gewichte 1 2 1), damit Bildrauschen keine Sprenkel macht.
+ *              Schon berechnete Farben merkt sich eine Tabelle: Die Farbe
+ *              (5 Bit je Grundfarbe) bestimmt den Platz; steht dort eine
+ *              andere, wird neu gerechnet und ueberschrieben.
+ ***********************************************************************/
+static void
+AssignCells(void)
+{
+    static word memoKey[MEMO_SIZE];
+    static byte memoCol[MEMO_SIZE];
+    static byte line[MAX_SIDE];             /* fertige Zeile */
+    static byte rows[3][MAX_SIDE * 3];      /* Zeilen y-1, y, y+1 */
+    byte       *a, *b, *c, v[3];
+    const byte *row;
+    word        x, y, i, l, m, r, key, k;
+
+    memset(memoKey, 0xff, sizeof(memoKey));
+    for (y = 0; y < gH; y++) {
+        if (y == 0) {
+            row = LockPhotoRow(0);
+            memcpy(rows[0], row, gW * 3);
+            memcpy(rows[2], row, gW * 3);
+            UnlockPhotoRow(row);
+        }
+        a = rows[(y + 2) % 3];
+        b = rows[y % 3];
+        c = rows[(y + 1) % 3];
+        if (y + 1 < gH) {
+            row = LockPhotoRow(y + 1);
+            memcpy(c, row, gW * 3);
+            UnlockPhotoRow(row);
+        } else {
+            memcpy(c, b, gW * 3);
+        }
+        for (x = 0; x < gW; x++) {
+            m = x * 3;
+            l = x ? m - 3 : m;
+            r = x + 1 < gW ? m + 3 : m;
+            for (i = 0; i < 3; i++) {
+                v[i] = (byte) (((word) a[l + i] + a[r + i] + c[l + i] + c[r + i] +
+                                2 * ((word) a[m + i] + c[m + i] + b[l + i] + b[r + i]) +
+                                4 * (word) b[m + i] + 8) >> 4);
+            }
+            key = ((word) (v[0] >> 3) << 10) | ((word) (v[1] >> 3) << 5) | (v[2] >> 3);
+            k = (key ^ (key >> 7)) & (MEMO_SIZE - 1);
+            if (memoKey[k] != key) {
+                memoKey[k] = key;
+                memoCol[k] = NearestColor(v[0], v[1], v[2]);
+            }
+            line[x] = memoCol[k];
+        }
+        LockIdx();
+        memcpy(idx + y * gW, line, gW);
+        UnlockIdx();
+        if (!(y & 15)) Progress(25 + (word) ((dword) y * 20 / gH));
+    }
+}
+
+/***********************************************************************
+ *              SmoothCells
+ ***********************************************************************
+ * ZWECK:       Raender glaetten: Jede Zelle bekommt die Farbe, die in
+ *              den 5 x 5 Zellen um sie herum am haeufigsten ist.
+ * VORGEHEN:    Weil idx dabei veraendert wird, liegen die unveraenderten
+ *              Zeilen y-2 bis y+2 in einem Ringpuffer.
+ ***********************************************************************/
+static void
+SmoothCells(void)
+{
+    static byte ring[5][MAX_SIDE];
+    static byte cnt[MAX_COLORS];
+    const byte *w[5];
+    word        x, y, i, k, x1, x2;
+    byte       *o, c, best, n;
+
+    o = LockIdx();
+    for (i = 0; i < 3; i++) memcpy(ring[i], idx + i * gW, gW);
+    for (y = 0; y < gH; y++) {
+        /* w[0..4]: die Zeilen um y, am Bildrand die Randzeile */
+        for (i = 0; i < 5; i++) {
+            k = y + i < 2 ? 0 : y + i - 2;
+            if (k >= gH) k = gH - 1;
+            w[i] = ring[k % 5];
+        }
+        for (x = 0; x < gW; x++, o++) {
+            c = w[2][x];
+            x1 = x < 2 ? 0 : x - 2;
+            x2 = x + 2 < gW ? x + 2 : gW - 1;
+            /* mitten in einer Flaeche gibt es nichts zu tun */
+            if (w[0][x] == c && w[4][x] == c && w[2][x1] == c && w[2][x2] == c &&
+                w[0][x1] == c && w[0][x2] == c && w[4][x1] == c && w[4][x2] == c) continue;
+            memset(cnt, 0, sizeof(cnt));
+            for (i = 0; i < 5; i++) {
+                for (k = x1; k <= x2; k++) cnt[w[i][k]]++;
+            }
+            best = c;
+            n = cnt[c];
+            for (i = 0; i < numColors; i++) {
+                if (cnt[i] > n) {
+                    n = cnt[i];
+                    best = (byte) i;
+                }
+            }
+            *o = best;
+        }
+        if (y + 3 < gH) memcpy(ring[(y + 3) % 5], idx + (y + 3) * gW, gW);
+    }
+    UnlockIdx();
+}
+
+/***********************************************************************
+ *              DropSmall
+ ***********************************************************************
+ * ZWECK:       Flaechen, die zum Ausmalen zu klein oder zu schmal sind,
+ *              bekommen die Farbe eines Nachbarn.
+ * AUFGERUFEN:  CalcTemplate, dreimal mit wachsender Mindestgroesse
+ * PARAMETER:   minArea   so viele Zellen braucht eine Flaeche
+ *              minInner  so viele davon muessen ringsum gleiche Nachbarn
+ *                        haben, sonst ist sie nur ein Strich
+ *              queue     Platz fuer MAX_QUEUE Woerter
+ * VORGEHEN:    Von jeder noch nicht bekannten Zelle aus wird die Flaeche
+ *              abgelaufen, aber nur, bis sie sicher gross genug ist oder
+ *              an eine schon gepruefte stoesst. Deshalb wird jede Zelle
+ *              nur wenige Male angesehen. Nach dem Umfaerben beginnt die
+ *              Pruefung an derselben Stelle von vorn, denn die Flaeche
+ *              ist jetzt mit dem Nachbarn verschmolzen.
+ ***********************************************************************/
+static void
+DropSmall(word minArea, word minInner, word *queue)
+{
+    static word border[MAX_COLORS];         /* gemeinsamer Rand je Farbe */
+    word    cells = gW * gH, o, p, q, n, head, inner, same, i, x, y;
+    byte    c, v, k;
+    Boolean big, inside;
+    dword   score, best;
+
+    LockIdx();
+    for (o = 0; o < cells; o++) {
+        while (!(idx[o] & IDX_BIG)) {
+            c = idx[o] & IDX_COLOR;
+            memset(border, 0, sizeof(border));
+            queue[0] = o;
+            idx[o] |= IDX_QUEUED;
+            n = 1;
+            inner = 0;
+            big = FALSE;
+            for (head = 0; head < n && !big; head++) {
+                p = queue[head];
+                y = p / gW;
+                x = p - y * gW;
+                same = 0;
+                for (i = 0; i < 4; i++) {       /* links rechts oben unten */
+                    q = p;
+                    if (i == 0) { inside = x > 0;       q--; }
+                    else if (i == 1) { inside = x + 1 < gW; q++; }
+                    else if (i == 2) { inside = y > 0;  q -= gW; }
+                    else { inside = y + 1 < gH;         q += gW; }
+                    if (!inside) continue;
+                    v = idx[q];
+                    if ((v & IDX_COLOR) != c) {
+                        border[v & IDX_COLOR]++;
+                        continue;
+                    }
+                    same++;
+                    if (v & IDX_BIG) {
+                        big = TRUE;
+                    } else if (!(v & IDX_QUEUED)) {
+                        if (n < MAX_QUEUE) {
+                            queue[n++] = q;
+                            idx[q] |= IDX_QUEUED;
+                        } else {
+                            big = TRUE;
+                        }
+                    }
+                }
+                if (same == 4) inner++;
+                if (n >= minArea && inner >= minInner) big = TRUE;
+            }
+            /* Nachbar mit langem gemeinsamen Rand und aehnlicher Farbe */
+            best = 0;
+            k = c;
+            if (!big) {
+                for (i = 0; i < numColors; i++) {
+                    if (!border[i]) continue;
+                    score = ((dword) border[i] << 16) /
+                            (ColorDist(pal[c][0], pal[c][1], pal[c][2], pal[i]) / 16 + 40);
+                    if (score >= best) {
+                        best = score;
+                        k = (byte) i;
+                    }
+                }
+                if (k == c) big = TRUE;         /* das ganze Bild: eine Farbe */
+            }
+            for (i = 0; i < n; i++) idx[queue[i]] = big ? (c | IDX_BIG) : k;
+        }
+    }
+    for (o = 0; o < cells; o++) idx[o] &= IDX_COLOR;
+    UnlockIdx();
+}
+
+/***********************************************************************
+ *              SortPalette
+ ***********************************************************************
+ * ZWECK:       Farben entfernen, die im Bild nicht mehr vorkommen, und
+ *              die uebrigen von hell (1) nach dunkel nummerieren.
+ ***********************************************************************/
+static void
+SortPalette(void)
+{
+    static dword used[MAX_COLORS];
+    static byte  old[MAX_COLORS][3], map[MAX_COLORS];
+    word   cells = gW * gH, o, i, n = 0;
+    word   light, best;
+    byte   k;
+
+    memset(used, 0, sizeof(used));
+    LockIdx();
+    for (o = 0; o < cells; o++) used[idx[o]]++;
+    memcpy(old, pal, sizeof(old));
+    for (;;) {
+        k = 0xff;
+        best = 0;
+        for (i = 0; i < numColors; i++) {
+            if (!used[i]) continue;
+            light = (word) old[i][0] * 5 + (word) old[i][1] * 9 + (word) old[i][2] * 2 + 1;
+            if (light > best) {
+                best = light;
+                k = (byte) i;
+            }
+        }
+        if (k == 0xff) break;
+        used[k] = 0;
+        map[k] = (byte) n;
+        memcpy(pal[n], old[k], 3);
+        n++;
+    }
+    numColors = n;
+    for (o = 0; o < cells; o++) idx[o] = map[idx[o]];
+    UnlockIdx();
+}
+
+/* Wurzel einer vorlaeufigen Flaeche; der Weg dorthin wird verkuerzt */
+static word
+FindRoot(Label *lab, word i)
+{
+    while (lab[i].parent != i) {
+        lab[i].parent = lab[lab[i].parent].parent;
+        i = lab[i].parent;
+    }
+    return i;
+}
+
+/* Zeile y von idx kopieren. So bleibt der grosse Block nur kurz gesperrt. */
+static void
+CopyRow(byte *d, word y)
+{
+    LockIdx();
+    memcpy(d, idx + y * gW, gW);
+    UnlockIdx();
+}
+
+/* a und b vertauschen, t = Hilfsvariable */
+#define SWAP(t, a, b)   { t = a; a = b; b = t; }
+
+/* Hat b eine breitere Stelle als a, uebernimmt a sie */
+static void
+KeepWider(Label *a, const Label *b)
+{
+    if (b->dist > a->dist || (b->dist == a->dist && b->len > a->len)) {
+        a->x = b->x;
+        a->y = b->y;
+        a->len = b->len;
+        a->dist = b->dist;
+    }
+}
+
+/***********************************************************************
+ *              PlaceNumbers
+ ***********************************************************************
+ * ZWECK:       Zu jeder Flaeche die Stelle finden, an der die Zahl am
+ *              meisten Platz hat.
+ * AUFGERUFEN:  CalcTemplate
+ * RUECKGABE:   FALSE = nicht genug Speicher; sonst numH, numNums
+ * VORGEHEN:    Zwei Durchgaenge messen fuer jede Zelle den Abstand zum
+ *              Rand ihrer Flaeche (3 = eine Zelle, schraeg 4). Der zweite,
+ *              von unten nach oben, fasst zugleich benachbarte Zellen zu
+ *              Flaechen zusammen und merkt sich je Flaeche den groessten
+ *              Abstand. Sind mehrere Zellen nebeneinander gleich gut,
+ *              gilt ihre Mitte. Die Abstaende des ersten Durchgangs liegen
+ *              solange in der Hilfsdatei, das schont den knappen Speicher
+ *              unter 640 KB; gebraucht werden immer nur zwei Zeilen.
+ ***********************************************************************/
+static Boolean
+PlaceNumbers(void)
+{
+    static word lrow[2][MAX_SIDE];          /* Flaechen der Zeilen y+1, y */
+    static byte drow[2][MAX_SIDE];          /* Abstaende zweier Zeilen */
+    static byte crow[2][MAX_SIDE];          /* Farben zweier Zeilen */
+    MemHandle     memL;
+    VMBlockHandle rows;
+    byte         *d, *e, *t;                /* Abstand: diese Zeile, Nachbar */
+    byte         *p, *q;                    /* Farbe: ebenso */
+    void         *v;
+    Label        *lab, *l;
+    NumPos       *np;
+    word         *cur, *below, *lt;
+    word          x, y, n = 0, m, a, b, i;
+
+    memL = MemAlloc(MAX_LABELS * sizeof(Label), HF_SWAPABLE, 0);
+    if (!memL) return FALSE;
+    rows = HugeArrayCreate(vmf, gW, 0);
+    if (!rows) {
+        MemFree(memL);
+        return FALSE;
+    }
+    lab = (Label *) MemLock(memL);
+    p = crow[0];
+    q = crow[1];
+
+/* Abstand ueber einen Nachbarn: ok = im Bild, c = Farbe und a = Abstand
+ * des Nachbarn, w = Schritt dorthin */
+#define VIA(ok, c, a, w) \
+    { i = ((ok) && (c) == p[x]) ? (word) (a) + (w) : (w); if (i < m) m = i; }
+
+    /* 1. von oben nach unten */
+    d = drow[0];
+    e = drow[1];
+    for (y = 0; y < gH; y++) {
+        CopyRow(p, y);
+        for (x = 0; x < gW; x++) {
+            m = 255;
+            VIA(x > 0, p[x - 1], d[x - 1], 3);
+            VIA(y > 0, q[x], e[x], 3);
+            VIA(x > 0 && y > 0, q[x - 1], e[x - 1], 4);
+            VIA(x + 1 < gW && y > 0, q[x + 1], e[x + 1], 4);
+            d[x] = (byte) m;
+        }
+        HugeArrayAppend(vmf, rows, 1, d);
+        SWAP(t, d, e);
+        SWAP(t, p, q);
+    }
+
+    /* 2. von unten nach oben, dabei Flaechen bilden */
+    cur = lrow[0];
+    below = lrow[1];
+    for (y = gH; y-- > 0;) {
+        CopyRow(p, y);
+        HugeArrayLock(vmf, rows, y, &v, &i);
+        memcpy(d, v, gW);
+        HugeArrayUnlock(v);
+        for (x = gW; x-- > 0;) {
+            m = d[x];
+            VIA(x + 1 < gW, p[x + 1], d[x + 1], 3);
+            VIA(y + 1 < gH, q[x], e[x], 3);
+            VIA(x + 1 < gW && y + 1 < gH, q[x + 1], e[x + 1], 4);
+            VIA(x > 0 && y + 1 < gH, q[x - 1], e[x - 1], 4);
+            d[x] = (byte) m;
+
+            /* zu welcher Flaeche gehoert die Zelle? */
+            a = (x + 1 < gW && p[x + 1] == p[x]) ? FindRoot(lab, cur[x + 1]) : 0xffff;
+            b = (y + 1 < gH && q[x] == p[x]) ? FindRoot(lab, below[x]) : 0xffff;
+            if (a == 0xffff && b == 0xffff) {
+                if (n < MAX_LABELS) n++;    /* voll: letzte mitbenutzen */
+                a = n - 1;
+                l = lab + a;
+                l->parent = a;
+                l->dist = 0;
+                l->len = 0;
+                l->color = p[x];
+            } else if (a == 0xffff) {
+                a = b;
+            } else if (b != 0xffff && a != b) {
+                KeepWider(lab + a, lab + b);
+                lab[b].parent = a;
+            }
+            cur[x] = a;
+            l = lab + a;
+            if (m > l->dist) {
+                l->dist = (byte) m;
+                l->x = x;
+                l->y = y;
+                l->len = 1;
+            } else if (m == l->dist && y == l->y && x + 1 == l->x) {
+                l->x = x;                   /* Reihe gleich guter Zellen */
+                l->len++;
+            }
+        }
+        SWAP(lt, cur, below);
+        SWAP(t, d, e);
+        SWAP(t, p, q);
+        if (!(y & 15)) Progress(80 + (word) ((dword) (gH - y) * 20 / gH));
+    }
+#undef VIA
+    HugeArrayDestroy(vmf, rows);
+
+    /* Wurzeln sind die fertigen Flaechen */
+    numNums = 0;
+    for (i = 0; i < n; i++) if (lab[i].parent == i) numNums++;
+    if (numH) MemFree(numH);
+    numH = MemAlloc(numNums * sizeof(NumPos), HF_SWAPABLE, 0);
+    if (numH) {
+        np = (NumPos *) MemLock(numH);
+        for (i = 0, l = lab; i < n; i++, l++) {
+            if (l->parent != i) continue;
+            np->x2 = 2 * l->x + l->len;
+            np->y2 = 2 * l->y + 1;
+            np->dist = l->dist;
+            np->color = l->color;
+            np++;
+        }
+        MemUnlock(numH);
+    }
+    MemFree(memL);
+    return numH != NullHandle;
+}
+
+/***********************************************************************
+ *              CalcTemplate
+ ***********************************************************************
+ * ZWECK:       Alle Schritte vom Foto bis zur fertigen Malvorlage.
+ * AUFGERUFEN:  Recalc (mzablauf.goh)
+ * PARAMETER:   want    gewuenschte Zahl der Farben
+ *              detail  0 grob, 1 mittel, 2 fein
+ * RUECKGABE:   FALSE = nicht genug Speicher
+ ***********************************************************************/
+static Boolean
+CalcTemplate(word want, word detail)
+{
+    static const word areaTab[NUM_DETAILS] = { 130, 60, 26 };
+    static const word innerTab[NUM_DETAILS] = { 24, 12, 6 };
+    MemHandle mem;
+    word     *queue;
+    word      area = areaTab[detail], i;
+
+    if (!idxH) idxH = MemAlloc(MAX_CELLS, HF_SWAPABLE, 0);
+    if (!idxH) return FALSE;
+    if (!FindPalette(want)) return FALSE;
+    AssignCells();
+    for (i = 0; i < 3 - detail; i++) {
+        SmoothCells();
+        Progress(50 + i * 5);
+    }
+    mem = MemAlloc(MAX_QUEUE * 2, HF_SWAPABLE, 0);
+    if (!mem) return FALSE;
+    queue = (word *) MemLock(mem);
+    DropSmall(area / 12 + 2, 0, queue);
+    Progress(65);
+    DropSmall(area / 4, 1, queue);
+    Progress(70);
+    DropSmall(area, innerTab[detail], queue);
+    SmoothCells();
+    DropSmall(area, innerTab[detail], queue);
+    MemFree(mem);
+    SortPalette();
+    return PlaceNumbers();
+}
+
+#pragma code_seg()

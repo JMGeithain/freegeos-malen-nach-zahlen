@@ -1,0 +1,826 @@
+/***********************************************************************
+ *
+ *  PROJEKT:   Malen nach Zahlen 1.0 fuer FreeGEOS
+ *  DATEI:     malnz.goc  -  Hauptdatei: Klassen, Oberflaeche, Nachrichten
+ *
+ *  Macht aus einem importierten Foto eine schwarz-weisse Malvorlage zum
+ *  Ausdrucken: Umrisse mit Nummern und dazu eine Liste der Farben.
+ *
+ *  SPDX-License-Identifier: Apache-2.0
+ *  2026 (c) Johannes Moeller, Syhra
+ *
+ ***********************************************************************/
+
+/* So liest sich das Programm:
+ *   malnz.goc     diese Datei: Klassen, Menues, Dialoge, globaler
+ *                 Zustand, ganz unten die Nachrichten (@method)
+ *   mzfoto.goh    Foto lesen und zu einem Raster verkleinern
+ *   mzrech.goh    aus dem Raster Farbflaechen und Zahlen berechnen
+ *   mzlinie.goh   Umrisse der Flaechen als glatte Linien
+ *   mzseite.goh   Zeichnen: Vorlage, Farbliste, Bildschirmseiten
+ *   mzdruck.goh   die Druckseiten
+ *   mzablauf.goh  Ablauf: laden, rechnen, Einstellungen
+ *   mzicon.goh, mzlogo.goh   Programmsymbol und Logo
+ *   JpegErr/jpegerrManager.asm   Fehlerausgang der JPEG-Bibliothek
+ *
+ * Ablauf: Alles geht ueber das Objekt MPanel. Menues und Knoepfe schicken
+ * ihm Nachrichten, Maus und Tastatur kommen ueber MContent, und auch das
+ * PrintControl meldet sich dort (MSG_PRINT_START_PRINTING).
+ *
+ *   Foto  --mzfoto-->  photoBm  --mzrech-->  idxH, numH, pal[]  --> zeichnen
+ */
+
+@include <stdapp.goh>
+@include <spool.goh>
+@include <Objects/helpCC.goh>
+#include <print.h>
+#include <input.h>
+#include <initfile.h>
+#include <hugearr.h>
+#include <vm.h>
+#include <file.h>
+#include <fileEnum.h>
+#include <library.h>
+#include <resource.h>
+#include <Ansi/stdio.h>
+#include <Ansi/string.h>
+#include <jpeglib.h>
+@include <htmldrv.h>
+
+/***********************************************************************
+ *              Konstanten
+ ***********************************************************************/
+
+#define HELP_FILE    "Malen nach Zahlen Hilfe"  /* USERDATA\HELP */
+#define INI_CAT      "Malen nach Zahlen"        /* Abschnitt in GEOS.INI */
+
+/* Ansichten */
+#define V_PHOTO      0          /* das Foto, auf das Raster verkleinert */
+#define V_SHEET      1          /* die Malvorlage */
+#define V_DONE       2          /* so sieht es ausgemalt aus */
+#define NUM_VIEWS    3
+
+/* Raster */
+#define MAX_CELLS    50000U     /* passt in einen Speicherblock */
+#define MAX_SIDE     400        /* laengste Seite */
+#define MIN_SIDE     24
+
+#define MIN_COLORS   4
+#define MAX_COLORS   24
+#define NUM_DETAILS  3          /* grob, mittel, fein */
+#define NUM_NAMES    60         /* Farbnamen in StrFarben */
+
+/* Fehler; zugleich Feldnummer + 1 in StrFehler */
+#define ERR_NONE     0
+#define ERR_OPEN     1
+#define ERR_FORMAT   2
+#define ERR_SIZE     3
+#define ERR_BIG      4
+#define ERR_MEMORY   5
+#define ERR_LIB      6
+
+/* laufende Arbeit; Feldnummer in StrArbeit */
+#define BUSY_READ    0
+#define BUSY_CALC    1
+#define NO_BAR       0xffff     /* ShowStatus: ohne Balken */
+
+/* Was gedruckt wird (Bitmaske, Kaestchen im Druckdialog) */
+#define PRT_SHEET    1          /* Malvorlage mit Farbliste */
+#define PRT_BIG      2          /* blattfuellend, Liste extra */
+#define PRT_DONE     4          /* ausgemaltes Muster */
+#define PRT_FILL     8          /* Farbfelder der Liste farbig */
+
+/* Druckblatt A4 in Punkt (1/72 Zoll) */
+#define PAGE_W       595
+#define PAGE_H       842
+#define PAGE_MARGIN  18         /* so viel laesst der Drucker frei */
+#define BIG_EDGE     24         /* Rand der blattfuellenden Vorlage */
+
+/* Aufteilung der Anzeige in Bildpunkten */
+#define FTR_H        26         /* Fussleiste */
+#define MARGIN       10
+#define LEGEND_W     166        /* Farbliste */
+#define VIEW_W       612        /* Startgroesse, passt auf VGA 640x480 */
+#define VIEW_H       320
+#define MIN_VIEW_W   480
+#define MIN_VIEW_H   260
+
+/***********************************************************************
+ *              Klassen
+ ***********************************************************************/
+
+@class MProcessClass, GenProcessClass;
+@endc;
+
+/* Dateiauswahl, die nur Ordner und Bilddateien zeigt */
+@class MFileSelClass, GenFileSelectorClass;
+@endc;
+
+/* Inhalt der Ansicht: meldet Groessenaenderungen, faengt Tasten ab */
+@class MContentClass, VisContentClass;
+@endc;
+
+/* Die Zeichenflaeche und zugleich die Steuerzentrale: Alle Menuepunkte
+ * und Knoepfe schicken ihre Nachricht hierher. */
+@class MPanelClass, VisClass;
+    @message void MSG_MP_IMPORT();          /* gewaehltes Foto laden */
+    @message void MSG_MP_LOAD();            /* zweiter Teil davon */
+    @message (GEN_FILE_SELECTOR_NOTIFICATION_MSG) MSG_MP_FILE;
+    @message void MSG_MP_ROTATE();          /* Foto nach rechts drehen */
+    @message void MSG_MP_RECALC();          /* Vorlage neu berechnen */
+    @message (GEN_ITEM_GROUP_APPLY_MSG) MSG_MP_SET_VIEW;
+    @message (GEN_ITEM_GROUP_APPLY_MSG) MSG_MP_SET_DETAIL;
+    @message (GEN_ITEM_GROUP_APPLY_MSG) MSG_MP_SET_GRAY;
+    @message (GEN_VALUE_APPLY_MSG) MSG_MP_SET_COLORS;
+@endc;
+
+/* neverSaved: Der Prozess-Zustand wird nicht in eine Datei gesichert */
+@classdecl MProcessClass, neverSaved;
+@classdecl MFileSelClass;
+@classdecl MContentClass;
+@classdecl MPanelClass;
+
+/***********************************************************************
+ *              Programm, Symbol, Texte
+ ***********************************************************************/
+
+@start AppResource;
+
+@object GenApplicationClass MApp = {
+    GI_visMoniker = list { @MTextMoniker, @MLargeIconMoniker,
+                           @MSmallIconMoniker, @MTinyIconMoniker,
+                           @MMiniIconMoniker };
+    GI_comp = @MPrimary;
+    gcnList(MANUFACTURER_ID_GEOWORKS, GAGCNLT_WINDOWS) = @MPrimary;
+    gcnList(MANUFACTURER_ID_GEOWORKS, GAGCNLT_SELF_LOAD_OPTIONS) = @MPrintControl;
+    ATTR_GEN_APPLICATION_PRINT_CONTROL = @MPrintControl;
+    ATTR_GEN_HELP_FILE = HELP_FILE;
+}
+
+@visMoniker MTextMoniker = "Malen nach Zahlen";
+
+@end AppResource;
+
+@start ICONRESOURCE, data;
+@include "mzicon.goh"
+@include "mzlogo.goh"
+@end ICONRESOURCE;
+
+/* Alle Texte der Anzeige - im ResEdit uebersetzbar. Listen sind mit "|"
+ * getrennt (siehe AddField). Umlaute im GEOS-Zeichensatz als Oktalzahl:
+ * \212 = ae, \232 = oe, \237 = ue, \200 \205 \206 = Ae Oe Ue, \247 = ss. */
+@start StringsUI, data;
+
+@chunk char StrTitel[]  = "Malen nach Zahlen";
+/* Startseite, drei Zeilen */
+@chunk char StrStart[]  = "1.  Foto importieren (JPG, PNG, GIF oder WEBP)|2.  Zahl der Farben und Feinheit w\212hlen|3.  Malvorlage drucken und ausmalen";
+/* Fussleiste: hinter der Zahl der Farben und der Flaechen */
+@chunk char StrInfo[]   = " Farben   | Fl\212chen";
+@chunk char StrArbeit[] = "Foto wird gelesen ...|Vorlage wird berechnet ...";
+/* Druckseiten */
+@chunk char StrFuss[]   = "Malen nach Zahlen f\237r FreeGEOS  -  ";
+@chunk char StrListe[]  = "Farben";
+/* Meldungen in der Reihenfolge ERR_OPEN bis ERR_LIB */
+@chunk char StrFehler[] = "Die Datei l\212\247t sich nicht \232ffnen.|Diese Datei ist kein lesbares Foto oder sie ist besch\212digt. PNG, GIF und WEBP d\237rfen au\247erdem nicht zu gro\247 sein; am besten das Bild als JPG speichern.|Das Foto ist zu klein oder zu schmal.|Dieses JPG ist \343progressiv\322 gespeichert und daf\237r zu gro\247. Bitte normal speichern oder verkleinern.|Der Speicher reicht nicht aus. Bitte andere Programme schlie\247en.|F\237r PNG, GIF und WEBP fehlt die \343Graphics Import Library\322 (SYSTEM\\IMPEX\\IMPGRAPH.GEO). JPG-Fotos gehen auch ohne sie.";
+/* Farbnamen; Reihenfolge wie knownCol in mzablauf.goh */
+@chunk char StrFarben[] = "Wei\247|Elfenbein|Sand|Dunkelbeige|Hellgelb|Gelb|Goldgelb|Ocker|Apricot|Orange|Rostorange|Hellrosa|Hautfarbe|Lachs|Rot|Dunkelrot|Weinrot|Rosa|Pink|Beere|Flieder|Violett|Dunkelviolett|Hellblau|Himmelblau|Blau|Dunkelblau|Nachtblau|Graublau|Eisblau|T\237rkis|Petrol|Lindgr\237n|Hellgr\237n|Gr\237n|Dunkelgr\237n|Oliv|Dunkeloliv|Salbei|Hellbraun|Braun|Dunkelbraun|Schwarzbraun|Taupe|Hellgrau|Grau|Mittelgrau|Dunkelgrau|Schwarz|Graubraun|Altrosa|Ziegelrot|Perlwei\247|Kieselgrau|Nougat|Umbra|Kastanie|Zimt|Cappuccino|Kakao";
+/* Zusatz, wenn mehrere Farben denselben Namen haben, siehe NameColors */
+@chunk char StrStufe[]  = "| (hell)| (mittel)| (dunkel)| (sehr hell)| (sehr dunkel)";
+
+@end StringsUI;
+
+/***********************************************************************
+ *              Hauptfenster
+ ***********************************************************************/
+
+@start Interface;
+
+/* GA_KBD_SEARCH_PATH: GEOS sucht Tastenkuerzel (GI_kbdAccelerator) nur in
+ * Zweigen, die so gekennzeichnet sind - vom Fenster bis zum Menuepunkt. */
+@object GenPrimaryClass MPrimary = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_comp = @MFileMenu, @MPhotoMenu, @MOptMenu, @MSettings, @MView,
+              @MToolbar, @MAboutDialog, @MImportDialog;
+    HINT_SIZE_WINDOW_AS_DESIRED;
+    HINT_CENTER_WINDOW;
+    ATTR_GEN_HELP_CONTEXT = "TOC";
+}
+
+/* ---------- Datei (Beenden fuegt die UI selbst an) ---------- */
+
+@object GenInteractionClass MFileMenu = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_comp = @MImportTrigger, @MPrintControl, @MInfoTrigger;
+    GII_visibility = GIV_POPUP;
+    ATTR_GEN_INTERACTION_GROUP_TYPE = (GIGT_FILE_MENU);
+}
+
+@object GenTriggerClass MImportTrigger = {
+    GI_visMoniker = 'F', "Foto importieren ...";
+    GI_kbdAccelerator = control 'o';
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GTI_destination = @MImportDialog;
+    GTI_actionMsg = MSG_GEN_INTERACTION_INITIATE;
+}
+
+/* Drucken: Das PrintControl zeigt seinen Dialog selbst, ergaenzt um die
+ * Kaestchen aus MPrintOpts. Danach bekommt MPanel die Nachricht
+ * MSG_PRINT_START_PRINTING. Seitenbereich und Textmodus gibt es nicht. */
+@object PrintControlClass MPrintControl = {
+    GI_states = @default & ~GS_ENABLED;
+    PCI_attrs = @default & ~(PCA_TEXT_MODE | PCA_PAGE_CONTROLS);
+    PCI_output = @MPanel;
+    PCI_docNameOutput = @MPanel;
+    PCI_docSizeInfo = { PAGE_W, PAGE_H, PT_PAPER,
+                        { PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN } };
+    ATTR_GEN_INTERACTION_GROUP_TYPE = GIGT_PRINT_GROUP;
+    ATTR_GEN_CONTROL_PROHIBIT_UI = PRINTCF_FAX_TRIGGER;
+    ATTR_PRINT_CONTROL_APP_UI = @MPrintOpts;
+}
+
+@object GenTriggerClass MInfoTrigger = {
+    GI_visMoniker = 'I', "Info \237ber Malen nach Zahlen";
+    GTI_destination = @MAboutDialog;
+    GTI_actionMsg = MSG_GEN_INTERACTION_INITIATE;
+    HINT_TRIGGER_BRINGS_UP_WINDOW;
+}
+
+/* ---------- Foto ---------- */
+
+@object GenInteractionClass MPhotoMenu = {
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_visMoniker = 'o', "Foto";
+    GI_comp = @MRotateTrigger;
+    GII_visibility = GIV_POPUP;
+}
+@object GenTriggerClass MRotateTrigger = {
+    GI_visMoniker = 'r', "Nach rechts drehen";
+    GI_kbdAccelerator = control 'r';
+    GI_attrs = @default | GA_KBD_SEARCH_PATH;
+    GI_states = @default & ~GS_ENABLED;
+    GTI_destination = @MPanel;  GTI_actionMsg = MSG_MP_ROTATE;
+}
+
+/* ---------- Optionen ---------- */
+
+@object GenInteractionClass MOptMenu = {
+    GI_visMoniker = 'p', "Optionen";
+    GI_comp = @MGrayList;
+    GII_visibility = GIV_POPUP;
+}
+/* graue Linien verschwinden unter der Farbe */
+@object GenItemGroupClass MGrayList = {
+    GI_comp = @MGray0, @MGray1;
+    GIGI_selection = 0;
+    GIGI_destination = @MPanel;
+    GIGI_applyMsg = MSG_MP_SET_GRAY;
+}
+@object GenItemClass MGray0 = {
+    GI_visMoniker = 'S', "Schwarze Linien und Zahlen";  GII_identifier = 0;
+}
+@object GenItemClass MGray1 = {
+    GI_visMoniker = 'G', "Graue Linien und Zahlen";  GII_identifier = 1;
+}
+
+/* ---------- Leiste ueber dem Bild: Farben, Feinheit, Ansicht ---------- */
+
+@object GenInteractionClass MSettings = {
+    GI_comp = @MColorValue, @MDetailList, @MViewList;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+    HINT_FULL_JUSTIFY_CHILDREN_HORIZONTALLY;
+    HINT_CENTER_CHILDREN_VERTICALLY;
+}
+@object GenValueClass MColorValue = {
+    GI_visMoniker = "Farben:";
+    GVLI_value = MakeWWFixed(12);
+    GVLI_minimum = MakeWWFixed(MIN_COLORS);
+    GVLI_maximum = MakeWWFixed(MAX_COLORS);
+    GVLI_increment = MakeWWFixed(1);
+    GVLI_displayFormat = GVDF_INTEGER;
+    GVLI_destination = @MPanel;
+    GVLI_applyMsg = MSG_MP_SET_COLORS;
+}
+@object GenItemGroupClass MDetailList = {
+    GI_visMoniker = "Feinheit:";
+    GI_comp = @MDet0, @MDet1, @MDet2;
+    GIGI_selection = 1;
+    GIGI_destination = @MPanel;
+    GIGI_applyMsg = MSG_MP_SET_DETAIL;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+}
+@object GenItemClass MDet0 = { GI_visMoniker = "grob";   GII_identifier = 0; }
+@object GenItemClass MDet1 = { GI_visMoniker = "mittel"; GII_identifier = 1; }
+@object GenItemClass MDet2 = { GI_visMoniker = "fein";   GII_identifier = 2; }
+
+@object GenItemGroupClass MViewList = {
+    GI_comp = @MVw0, @MVw1, @MVw2;
+    GIGI_selection = V_SHEET;
+    GIGI_destination = @MPanel;
+    GIGI_applyMsg = MSG_MP_SET_VIEW;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+    HINT_ITEM_GROUP_TOOLBOX_STYLE;
+}
+@object GenItemClass MVw0 = { GI_visMoniker = "Foto";      GII_identifier = V_PHOTO; }
+@object GenItemClass MVw1 = { GI_visMoniker = "Vorlage";   GII_identifier = V_SHEET; }
+@object GenItemClass MVw2 = { GI_visMoniker = "Ausgemalt"; GII_identifier = V_DONE; }
+
+/* ---------- Anzeige und Knopfleiste ---------- */
+
+/* Die Ansicht waechst mit dem Fenster. Menuekuerzel (Strg, Alt) wertet sie
+ * selbst aus, alle anderen Tasten gehen an MContent. */
+@object GenViewClass MView = {
+    GVI_content = @MContent;
+    GVI_attrs = @default | GVA_FOCUSABLE;
+    GVI_color = { C_WHITE, 0, 0, 0 };
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+    HINT_EXPAND_HEIGHT_TO_FIT_PARENT;
+    HINT_INITIAL_SIZE = { SST_PIXELS | VIEW_W, SST_PIXELS | VIEW_H, 0 };
+    HINT_MINIMUM_SIZE = { SST_PIXELS | MIN_VIEW_W, SST_PIXELS | MIN_VIEW_H, 0 };
+    HINT_DEFAULT_FOCUS;
+    HINT_DEFAULT_TARGET;
+}
+
+@object GenInteractionClass MToolbar = {
+    GI_comp = @MBImport, @MBRotate, @MBPrint;
+    HINT_ORIENT_CHILDREN_HORIZONTALLY;
+    HINT_EXPAND_WIDTH_TO_FIT_PARENT;
+    HINT_FULL_JUSTIFY_CHILDREN_HORIZONTALLY;
+}
+@object GenTriggerClass MBImport = {
+    GI_visMoniker = "Foto importieren ...";
+    GTI_destination = @MImportDialog;
+    GTI_actionMsg = MSG_GEN_INTERACTION_INITIATE;
+}
+@object GenTriggerClass MBRotate = {
+    GI_visMoniker = "Drehen";
+    GI_states = @default & ~GS_ENABLED;
+    GTI_destination = @MPanel;  GTI_actionMsg = MSG_MP_ROTATE;
+}
+@object GenTriggerClass MBPrint = {
+    GI_visMoniker = "Drucken ...";
+    GI_states = @default & ~GS_ENABLED;
+    GTI_destination = @MPrintControl;
+    GTI_actionMsg = MSG_PRINT_CONTROL_INITIATE_PRINT;
+}
+
+@end Interface;
+
+/***********************************************************************
+ *              Dialoge
+ ***********************************************************************/
+
+@start DialogUI;
+
+/* ---------- Foto importieren ---------- */
+
+/* GIT_COMMAND: "Abbrechen" fuegt die UI selbst hinzu */
+@object GenInteractionClass MImportDialog = {
+    GI_visMoniker = "Foto importieren";
+    GI_comp = @MFileSel, @MImportOK;
+    GII_visibility = GIV_DIALOG;
+    GII_type = GIT_COMMAND;
+    GII_attrs = @default | GIA_MODAL | GIA_NOT_USER_INITIATABLE;
+    HINT_CENTER_WINDOW;
+}
+@object MFileSelClass MFileSel = {
+    GFSI_fileCriteria = FSFC_DIRS | FSFC_NON_GEOS_FILES | FSFC_FILE_FILTER |
+                        FSFC_FILTER_IS_C;
+    GFSI_destination = @MPanel;
+    GFSI_notificationMsg = MSG_MP_FILE;
+    HINT_FILE_SELECTOR_NUMBER_OF_FILES_TO_SHOW = 10;
+    ATTR_GEN_PATH_DATA = { SP_DOCUMENT, "" };
+}
+@object GenTriggerClass MImportOK = {
+    GI_visMoniker = "Importieren";
+    GTI_destination = @MPanel;
+    GTI_actionMsg = MSG_MP_IMPORT;
+    HINT_SEEK_REPLY_BAR;
+    HINT_DEFAULT_DEFAULT_ACTION;
+}
+
+/* ---------- Info-Fenster wie bei Rechner, Metronom und Fahrschule ---------- */
+
+@object GenInteractionClass MAboutDialog = {
+    GI_visMoniker = "Info \237ber Malen nach Zahlen";
+    GI_comp = @MAboutLine1, @MAboutLine2, @MAboutLogoGlyph,
+              @MAboutLine4, @MAboutLine5, @MAboutOK;
+    GII_visibility = GIV_DIALOG;
+    GII_attrs = @default | GIA_MODAL | GIA_NOT_USER_INITIATABLE;
+    HINT_CENTER_CHILDREN_HORIZONTALLY;
+}
+@object GenGlyphClass MAboutLine1 = { GI_visMoniker = "Malen nach Zahlen"; }
+@object GenGlyphClass MAboutLine2 = { GI_visMoniker = "Version 1.0"; }
+@object GenGlyphClass MAboutLogoGlyph = { GI_visMoniker = list { @MAboutLogo }; }
+@object GenGlyphClass MAboutLine4 = { GI_visMoniker = "2026 \251 by M\232llerjaner"; }
+@object GenGlyphClass MAboutLine5 = { GI_visMoniker = "Johannes M\232ller, Syhra"; }
+/* VMO_CANCEL: auch Esc schliesst das Fenster */
+@object GenTriggerClass MAboutOK = {
+    GI_visMoniker = @VMO_CANCEL, "OK";
+    GI_attrs = @default | GA_SIGNAL_INTERACTION_COMPLETE;
+    HINT_SEEK_REPLY_BAR;
+    HINT_DEFAULT_DEFAULT_ACTION;
+}
+
+@end DialogUI;
+
+/* Eigene Kaestchen im Druckdialog. Das PrintControl haengt den Baum ein
+ * und macht ihn sichtbar; er darf hier noch nicht USABLE sein. */
+@start PrintUI;
+
+@object GenInteractionClass MPrintOpts = {
+    GI_comp = @MPrintList;
+    GI_states = @default & ~GS_USABLE;
+}
+@object GenBooleanGroupClass MPrintList = {
+    GI_visMoniker = "Drucken:";
+    GI_comp = @MPrtSheet, @MPrtBig, @MPrtDone, @MPrtFill;
+    GBGI_selectedBooleans = PRT_SHEET;
+    HINT_ORIENT_CHILDREN_VERTICALLY;
+}
+@object GenBooleanClass MPrtSheet = {
+    GI_visMoniker = 'M', "Malvorlage mit Farbliste";
+    GBI_identifier = PRT_SHEET;
+}
+@object GenBooleanClass MPrtBig = {
+    GI_visMoniker = 'b', "Malvorlage blattf\237llend, Farbliste extra";
+    GBI_identifier = PRT_BIG;
+}
+@object GenBooleanClass MPrtDone = {
+    GI_visMoniker = 'u', "Ausgemaltes Bild als Muster";
+    GBI_identifier = PRT_DONE;
+}
+@object GenBooleanClass MPrtFill = {
+    GI_visMoniker = 'F', "Farbfelder der Farbliste farbig drucken";
+    GBI_identifier = PRT_FILL;
+}
+
+@end PrintUI;
+
+/* Inhalt der Ansicht: immer so gross wie sie, mit MPanel als Kind */
+@start Content;
+
+@object MContentClass MContent = {
+    VCI_comp = @MPanel;
+    VCNI_view = MView;
+    VCNI_attrs = @default | VCNA_SAME_WIDTH_AS_VIEW | VCNA_SAME_HEIGHT_AS_VIEW;
+}
+@object MPanelClass MPanel = {
+}
+
+@end Content;
+
+/***********************************************************************
+ *              Globaler Zustand
+ ***********************************************************************/
+
+/* Einstellungen */
+static word    sView = V_SHEET;         /* V_PHOTO, V_SHEET, V_DONE */
+static word    sWant = 12;              /* gewuenschte Zahl der Farben */
+static word    sDetail = 1;             /* 0 grob, 1 mittel, 2 fein */
+static Boolean sGray;                   /* graue Linien */
+
+/* Das Bild */
+static VMFileHandle  vmf;               /* Hilfsdatei fuer die Bilder, */
+static PathName      sTemp;             /* ihr Name in PRIVDATA\WASTE */
+static VMBlockHandle photoBm;           /* Foto als Raster, 24 Bit */
+static VMBlockHandle fillBm;            /* ausgemaltes Bild, 24 Bit */
+static word    gW, gH;                  /* Rastergroesse in Zellen */
+static char    sName[FILE_LONGNAME_LENGTH + 1];     /* Dateiname */
+
+/* Die Malvorlage */
+static MemHandle idxH;                  /* je Zelle eine Farbnummer ab 0 */
+static byte   *idx;                     /* dasselbe, solange gesperrt */
+static byte    pal[MAX_COLORS][3];      /* Farben: rot, gruen, blau */
+static byte    colName[MAX_COLORS];     /* Namen: Feld in StrFarben */
+static byte    colStep[MAX_COLORS];     /* Zusatz: Feld in StrStufe */
+static word    numColors;
+/* Zahlen: Mitte in halben Zellen, Abstand zum Rand in 1/3 Zellen */
+typedef struct {
+    word x2, y2;
+    byte dist, color;
+} NumPos;
+static MemHandle numH;                  /* Feld aus numNums NumPos */
+static word    numNums;                 /* zugleich Zahl der Flaechen */
+
+static Boolean sReady;                  /* Vorlage ist fertig */
+static Boolean sQueued;                 /* MSG_MP_RECALC ist unterwegs */
+static word    sBusy;                   /* BUSY_READ oder BUSY_CALC */
+
+/* Zeichnen: GState, Groesse und Nullpunkt der Flaeche */
+static GStateHandle curGs;
+static word    sW = VIEW_W, sH = VIEW_H;
+static sword   sOrgX, sOrgY;
+static Boolean sOpen;                   /* Fenster ist zu sehen */
+
+/* Text aus StringsUI; der Block ist waehrend der Laufzeit gesperrt, siehe
+ * MSG_GEN_PROCESS_OPEN_APPLICATION */
+#define STR(o)       ((char *) LMemDeref(o))
+
+/* werden vor ihrer Definition gebraucht */
+static void Progress(word percent);
+static void PlotChain(void);
+
+@include "mzfoto.goh"
+@include "mzrech.goh"
+@include "mzlinie.goh"
+@include "mzseite.goh"
+@include "mzdruck.goh"
+@include "mzablauf.goh"
+
+/***********************************************************************
+ *              Prozess: Start und Ende
+ ***********************************************************************/
+
+/***********************************************************************
+ *              MSG_GEN_PROCESS_OPEN_APPLICATION (MProcessClass)
+ ***********************************************************************
+ * ZWECK:       Programmstart: Texte sperren, Hilfsdatei anlegen,
+ *              Einstellungen lesen.
+ * AUFGERUFEN:  System beim Programmstart
+ * PARAMETER:   attachFlags, launchBlock, extraState (nicht benutzt)
+ ***********************************************************************/
+@method MProcessClass, MSG_GEN_PROCESS_OPEN_APPLICATION
+{
+    MemLock(OptrToHandle(@StrTitel));
+    FilePushDir();
+    FileSetStandardPath(SP_WASTE_BASKET);
+    memset(sTemp, 0, sizeof(sTemp));    /* VMOpen denkt sich einen Namen aus */
+    vmf = VMOpen(sTemp, VMAF_FORCE_READ_WRITE, VMO_TEMP_FILE, 0);
+    FilePopDir();
+    ReadSettings();
+
+    @callsuper();
+
+    @call MColorValue::MSG_GEN_VALUE_SET_INTEGER_VALUE(sWant, FALSE);
+    @call MDetailList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(sDetail, FALSE);
+    @call MGrayList::MSG_GEN_ITEM_GROUP_SET_SINGLE_SELECTION(sGray, FALSE);
+}
+
+/***********************************************************************
+ *              MSG_GEN_PROCESS_CLOSE_APPLICATION (MProcessClass)
+ ***********************************************************************
+ * ZWECK:       Programmende: Einstellungen sichern, Hilfsdatei loeschen,
+ *              Bloecke freigeben.
+ * AUFGERUFEN:  System beim Programmende
+ * RUECKGABE:   MemHandle der Oberklasse
+ ***********************************************************************/
+@method MProcessClass, MSG_GEN_PROCESS_CLOSE_APPLICATION
+{
+    WriteSettings();
+    sReady = FALSE;
+    photoBm = fillBm = NullHandle;
+    if (vmf) {
+        VMClose(vmf, FALSE);
+        FilePushDir();
+        FileSetStandardPath(SP_WASTE_BASKET);
+        FileDelete(sTemp);
+        FilePopDir();
+    }
+    vmf = NullHandle;
+    if (idxH) MemFree(idxH);
+    if (numH) MemFree(numH);
+    idxH = numH = NullHandle;
+    MemUnlock(OptrToHandle(@StrTitel));
+    return @callsuper();
+}
+
+/***********************************************************************
+ *              Dateiauswahl (MFileSelClass)
+ ***********************************************************************/
+
+#pragma code_seg("FilterCode")
+
+/***********************************************************************
+ *              PhotoFilter
+ ***********************************************************************
+ * ZWECK:       Nur Ordner und Dateien mit passender Endung zeigen.
+ * AUFGERUFEN:  GenFileSelector fuer jede gefundene Datei
+ * RUECKGABE:   TRUE = nicht zeigen
+ ***********************************************************************/
+static Boolean _pascal _export
+PhotoFilter(optr oself, FileEnumCallbackData *fecd, word frame)
+{
+    const char      *name, *e = NULL;
+    const FileAttrs *attr;
+    char             x[5];
+    word             i;
+
+    (void) oself;
+    (void) frame;
+    attr = (const FileAttrs *) FileEnumLocateAttr(fecd, FEA_FILE_ATTR, NULL);
+    if (attr && (*attr & FA_SUBDIR)) return FALSE;
+    name = (const char *) FileEnumLocateAttr(fecd, FEA_NAME, NULL);
+    if (!name) return TRUE;
+    for (; *name; name++) if (*name == '.') e = name + 1;
+    if (!e) return TRUE;
+    for (i = 0; i < 4 && e[i]; i++) x[i] = e[i] >= 'a' && e[i] <= 'z' ? e[i] - 32 : e[i];
+    x[i] = 0;
+    return !((x[0] == 'J' && x[1] == 'P') ||                /* JPG JPEG JPE */
+             (x[0] == 'P' && x[1] == 'N' && x[2] == 'G') ||
+             (x[0] == 'G' && x[1] == 'I' && x[2] == 'F') ||
+             (x[0] == 'W' && x[1] == 'E' && x[2] == 'B'));  /* WEB WEBP */
+}
+
+/* Angaben, die PhotoFilter zu jeder Datei braucht */
+static const FileExtAttrDesc filterAttrs[] = {
+    { FEA_NAME, 0, sizeof(FileLongName), NULL },
+    { FEA_FILE_ATTR, 0, sizeof(FileAttrs), NULL },
+    { FEA_END_OF_LIST, 0, 0, NULL }
+};
+
+/* Die Dateiauswahl fragt nach dem Filter. Der Umweg ueber eine Variable
+ * ist noetig, damit GEOS die Funktion in einem verschiebbaren Block
+ * findet (siehe Appl/SDK_C/FSFilter). */
+@method MFileSelClass, MSG_GEN_FILE_SELECTOR_GET_FILTER_ROUTINE
+{
+    static GenFileSelectorFilterRoutine * const routine =
+        (GenFileSelectorFilterRoutine *) &PhotoFilter;
+
+    filter->filterRoutine = routine;
+    filter->filterAttrs = filterAttrs;
+}
+
+#pragma code_seg()
+
+/***********************************************************************
+ *              Inhalt (MContentClass): Fenster und Tastatur
+ ***********************************************************************/
+
+/* Ansicht geoeffnet: Groesse merken, ab jetzt darf gezeichnet werden */
+@method MContentClass, MSG_META_CONTENT_VIEW_WIN_OPENED
+{
+    sW = viewWidth;
+    sH = viewHeight;
+    @callsuper();
+    sOpen = TRUE;
+}
+
+/* Ansicht geschlossen (Programmende oder verkleinert) */
+@method MContentClass, MSG_META_CONTENT_VIEW_WIN_CLOSED
+{
+    sOpen = FALSE;
+    @callsuper();
+}
+
+/* Fenstergroesse geaendert: alles neu aufteilen */
+@method MContentClass, MSG_META_CONTENT_VIEW_SIZE_CHANGED
+{
+    sW = viewWidth;
+    sH = viewHeight;
+    @callsuper();
+    @call MPanel::MSG_VIS_MARK_INVALID(VOF_GEOMETRY_INVALID, VUM_NOW);
+    Redraw();
+}
+
+/* Taste: ohne Alt/Strg zuerst selbst auswerten (HandleKey), alles andere
+ * an die Oberklasse. Menuekuerzel kommen hier nicht an, die behandelt
+ * schon die Ansicht. */
+@method MContentClass, MSG_META_KBD_CHAR
+{
+    if (!(flags & CF_RELEASE) && !(flags & CF_STATE_KEY) &&
+        !((flags >> 8) & (SS_LALT | SS_RALT | SS_LCTRL | SS_RCTRL))) {
+        if (HandleKey(character)) return;
+    }
+    @callsuper();
+}
+
+/***********************************************************************
+ *              Zeichenflaeche (MPanelClass)
+ ***********************************************************************/
+
+/* Groesse: so gross wie die Ansicht */
+@method MPanelClass, MSG_VIS_RECALC_SIZE
+{
+    return MAKE_SIZE_DWORD(sW, sH);
+}
+
+/* GEOS will die Flaeche neu gezeichnet haben */
+@method MPanelClass, MSG_VIS_DRAW
+{
+    sOrgX = pself->VI_bounds.R_left;
+    sOrgY = pself->VI_bounds.R_top;
+    curGs = gstate;
+    GrSaveState(gstate);
+    GrApplyTranslation(gstate, MakeWWFixed(sOrgX), MakeWWFixed(sOrgY));
+    PaintAll();
+    GrRestoreState(gstate);
+    curGs = NullHandle;
+}
+
+/* Mausklick: Tastatur zur Ansicht holen */
+@method MPanelClass, MSG_META_START_SELECT
+{
+    retVal->flags = MRF_PROCESSED;
+    @send MView::MSG_META_GRAB_FOCUS_EXCL();
+}
+
+/* ---------- Foto ---------- */
+
+/* Dateiauswahl: Doppelklick auf eine Datei importiert sie gleich */
+@method MPanelClass, MSG_MP_FILE
+{
+    if ((entryFlags & GFSEF_OPEN) && GFS_GET_ENTRY_TYPE(entryFlags) == GFSET_FILE &&
+        !(entryFlags & (GFSEF_NO_ENTRIES | GFSEF_ERROR))) ChoosePhoto();
+}
+
+@method MPanelClass, MSG_MP_IMPORT
+{
+    ChoosePhoto();
+}
+
+@method MPanelClass, MSG_MP_LOAD
+{
+    LoadPhoto();
+}
+
+@method MPanelClass, MSG_MP_ROTATE
+{
+    if (!photoBm) return;
+    if (RotatePhoto()) Recalc();
+    else ShowError(ERR_MEMORY);
+}
+
+@method MPanelClass, MSG_MP_RECALC
+{
+    sQueued = FALSE;
+    Recalc();
+}
+
+/* ---------- Leiste und Menues ---------- */
+
+@method MPanelClass, MSG_MP_SET_VIEW
+{
+    if (selection < NUM_VIEWS) sView = selection;
+    Redraw();
+}
+
+@method MPanelClass, MSG_MP_SET_COLORS
+{
+    word n = (word) (value >> 16);
+
+    if (n == sWant || n < MIN_COLORS || n > MAX_COLORS) return;
+    sWant = n;
+    QueueRecalc();
+}
+
+@method MPanelClass, MSG_MP_SET_DETAIL
+{
+    if (selection == sDetail || selection >= NUM_DETAILS) return;
+    sDetail = selection;
+    QueueRecalc();
+}
+
+@method MPanelClass, MSG_MP_SET_GRAY
+{
+    sGray = selection != 0;
+    Redraw();
+}
+
+/* ---------- Drucken ---------- */
+
+/* Das PrintControl fragt nach dem Namen des Dokuments: Name des Fotos */
+@method MPanelClass, MSG_PRINT_GET_DOC_NAME
+{
+    @call printCtrlOD::MSG_PRINT_CONTROL_SET_DOC_NAME(sName);
+}
+
+/***********************************************************************
+ *              MSG_PRINT_START_PRINTING (MPanelClass)
+ ***********************************************************************
+ * ZWECK:       Die im Druckdialog angekreuzten Seiten drucken.
+ * AUFGERUFEN:  MPrintControl, nachdem im Dialog "Drucken" gewaehlt wurde
+ * PARAMETER:   printCtrlOD  das PrintControl
+ *              gstate       hierhin zeichnen, 1 Einheit = 1/72 Zoll
+ ***********************************************************************/
+@method MPanelClass, MSG_PRINT_START_PRINTING
+{
+    word    what, pages = 0;
+    Boolean fill;
+
+    what = @call MPrintList::MSG_GEN_BOOLEAN_GROUP_GET_SELECTED_BOOLEANS();
+    fill = (what & PRT_FILL) != 0;
+    if (!(what & (PRT_SHEET | PRT_BIG | PRT_DONE))) what |= PRT_SHEET;
+    if (what & PRT_SHEET) pages++;
+    if (what & PRT_BIG) pages += 2;
+    if (what & PRT_DONE) pages++;
+    @call printCtrlOD::MSG_PRINT_CONTROL_SET_TOTAL_PAGE_RANGE(1, pages);
+
+    curGs = gstate;
+    if (what & PRT_SHEET) {
+        PrintPicture(FALSE, fill);
+        GrNewPage(gstate, PEC_FORM_FEED);
+    }
+    if (what & PRT_BIG) {
+        PrintBig();
+        GrNewPage(gstate, PEC_FORM_FEED);
+        PrintList(fill);
+        GrNewPage(gstate, PEC_FORM_FEED);
+    }
+    if (what & PRT_DONE) {
+        PrintPicture(TRUE, TRUE);
+        GrNewPage(gstate, PEC_FORM_FEED);
+    }
+    curGs = NullHandle;
+    @call printCtrlOD::MSG_PRINT_CONTROL_PRINTING_COMPLETED();
+}
