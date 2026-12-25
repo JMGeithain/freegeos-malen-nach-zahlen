@@ -99,9 +99,9 @@
 /* Aufteilung der Anzeige in Bildpunkten */
 #define FTR_H        26         /* Fussleiste */
 #define MARGIN       10
-#define LEGEND_W     166        /* Farbliste */
+#define LEGEND_W     176        /* Farbliste */
 #define VIEW_W       612        /* Startgroesse, passt auf VGA 640x480 */
-#define VIEW_H       320
+#define VIEW_H       350
 #define MIN_VIEW_W   480
 #define MIN_VIEW_H   260
 
@@ -512,6 +512,8 @@ static GStateHandle curGs;
 static word    sW = VIEW_W, sH = VIEW_H;
 static sword   sOrgX, sOrgY;
 static Boolean sOpen;                   /* Fenster ist zu sehen */
+static FontID  sFont = FID_BERKELEY;    /* Systemschrift, siehe Font() */
+static Boolean sPrinting;               /* es wird gerade gedruckt */
 
 /* Text aus StringsUI; der Block ist waehrend der Laufzeit gesperrt, siehe
  * MSG_GEN_PROCESS_OPEN_APPLICATION */
@@ -536,13 +538,16 @@ static void PlotChain(void);
  *              MSG_GEN_PROCESS_OPEN_APPLICATION (MProcessClass)
  ***********************************************************************
  * ZWECK:       Programmstart: Texte sperren, Hilfsdatei anlegen,
- *              Einstellungen lesen.
+ *              Systemschrift feststellen, Einstellungen lesen.
  * AUFGERUFEN:  System beim Programmstart
  * PARAMETER:   attachFlags, launchBlock, extraState (nicht benutzt)
  ***********************************************************************/
 @method MProcessClass, MSG_GEN_PROCESS_OPEN_APPLICATION
 {
+    dword size;                         /* Systemgroesse, nicht benutzt */
+
     MemLock(OptrToHandle(@StrTitel));
+    sFont = GrGetDefFontID(&size);
     FilePushDir();
     FileSetStandardPath(SP_WASTE_BASKET);
     memset(sTemp, 0, sizeof(sTemp));    /* VMOpen denkt sich einen Namen aus */
@@ -807,6 +812,7 @@ static const FileExtAttrDesc filterAttrs[] = {
     @call printCtrlOD::MSG_PRINT_CONTROL_SET_TOTAL_PAGE_RANGE(1, pages);
 
     curGs = gstate;
+    sPrinting = TRUE;
     if (what & PRT_SHEET) {
         PrintPicture(FALSE, fill);
         GrNewPage(gstate, PEC_FORM_FEED);
@@ -822,5 +828,6 @@ static const FileExtAttrDesc filterAttrs[] = {
         GrNewPage(gstate, PEC_FORM_FEED);
     }
     curGs = NullHandle;
+    sPrinting = FALSE;
     @call printCtrlOD::MSG_PRINT_CONTROL_PRINTING_COMPLETED();
 }

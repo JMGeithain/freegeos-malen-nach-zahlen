@@ -40,6 +40,12 @@ druckt heller, dann verschwinden sie unter der Farbe.
   nimmt PNG nur bis etwa 1500 bis 2000 Punkte Breite. Größere als JPG speichern.
 - Die Farbnamen sind die ähnlichsten aus einer Liste von 60.
 
+## Schrift
+
+Am Bildschirm erscheint alles in der Systemschrift von GEOS (normalerweise
+Berkeley). Gedruckt wird mit URW Sans, weil eine Bitmap-Schrift auf dem Papier
+stufig würde.
+
 ## Quelltext
 
 | Datei | Inhalt |

@@ -29,10 +29,24 @@ PText(byte r, byte g, byte b)
     GrSetTextColor(curGs, CF_RGB, r, g, b);
 }
 
+/***********************************************************************
+ *              Font
+ ***********************************************************************
+ * ZWECK:       Schrift einstellen. Auf dem Schirm die Systemschrift
+ *              (sFont, normalerweise Berkeley): Sie ist Punkt fuer Punkt
+ *              fuer den Bildschirm gezeichnet und in kleinen Groessen am
+ *              besten lesbar. Beim Drucken URW Sans, denn eine
+ *              Bitmap-Schrift wuerde auf dem Papier stufig.
+ * PARAMETER:   size  Punktgroesse. Berkeley gibt es in 9, 10, 12, 14 und
+ *                    18; andere Groessen auf dem Schirm vermeiden.
+ *              bold  TRUE: fett
+ ***********************************************************************/
+#define CUR_FONT     (sPrinting ? FID_DTC_URW_SANS : sFont)
+
 static void
 Font(word size, Boolean bold)
 {
-    GrSetFont(curGs, FID_DTC_URW_SANS, MakeWWFixed(size));
+    GrSetFont(curGs, CUR_FONT, MakeWWFixed(size));
     if (bold) GrSetTextStyle(curGs, TS_BOLD, 0);
     else GrSetTextStyle(curGs, 0, TS_BOLD);
 }
@@ -167,6 +181,8 @@ PlotChain(void)
  *              an der breitesten Stelle Platz hat.
  * PARAMETER:   minSize, maxSize  Schriftgroesse in 1/4 Punkt
  *              skip              zu kleine Zahlen weglassen (Bildschirm)
+ * VORGEHEN:    Gedruckt wird in jeder Zwischengroesse, am Bildschirm nur
+ *              in den Groessen, die es von der Systemschrift gibt.
  ***********************************************************************/
 static void
 DrawNumbers(word minSize, word maxSize, Boolean skip)
@@ -184,11 +200,15 @@ DrawNumbers(word minSize, word maxSize, Boolean skip)
     for (i = 0; i < numNums; i++, np++) {
         /* Halbmesser des freien Kreises mal 2,0 (einstellig) oder 1,45 */
         size = (word) (cell * (np->dist - 1) / 3 * (np->color < 9 ? 64 : 46) / 512);
-        if (skip && size < minSize * 5 / 8) continue;
+        if (skip && size < minSize * 9 / 16) continue;
         if (size < minSize) size = minSize;
         if (size > maxSize) size = maxSize;
+        if (!sPrinting) {
+            size = size >= 14 * 4 ? 14 * 4 : size >= 12 * 4 ? 12 * 4 :
+                   size >= 10 * 4 ? 10 * 4 : 9 * 4;
+        }
         if (size != last) {
-            GrSetFont(curGs, FID_DTC_URW_SANS, (dword) size << 14);
+            GrSetFont(curGs, CUR_FONT, (dword) size << 14);
             last = size;
         }
         t[0] = 0;
@@ -283,7 +303,7 @@ DrawTemplate(Boolean gray, Boolean numbers)
         GrDrawRect(curGs, mapX, mapY, mapX + mapW, mapY + mapH);
         if (numbers) {
             PText(c, c, c);
-            DrawNumbers(8 * 4, 14 * 4, TRUE);
+            DrawNumbers(9 * 4, 14 * 4, TRUE);
         }
         return;
     }
@@ -296,6 +316,47 @@ DrawTemplate(Boolean gray, Boolean numbers)
         PText(c, c, c);
         DrawNumbers(18, 11 * 4, FALSE);
     }
+}
+
+/* Name der Farbe i samt Zusatz, z. B. "Zimt (hell)" */
+static void
+ColorName(char *d, word i)
+{
+    d[0] = 0;
+    AddField(d, STR(@StrFarben), colName[i]);
+    AddField(d, STR(@StrStufe), colStep[i]);
+}
+
+/***********************************************************************
+ *              LegendSize
+ ***********************************************************************
+ * ZWECK:       Groesste Schrift suchen, in der alle Farbnamen in die
+ *              Farbliste am Bildschirm passen.
+ * AUFGERUFEN:  PaintAll
+ * PARAMETER:   w     Breite der Liste
+ *              rowH  Zeilenhoehe
+ * RUECKGABE:   Schriftgroesse 12, 10 oder 9
+ ***********************************************************************/
+static word
+LegendSize(sword w, sword rowH)
+{
+    static const byte sizes[3] = { 12, 10, 9 };
+    static char t[50];
+    word  k, i, fs;
+
+    for (k = 0; k < 2; k++) {               /* 9 gilt ohne Pruefung */
+        fs = sizes[k];
+        if (rowH < (sword) fs + 3) continue;
+        Font(fs, FALSE);
+        for (i = 0; i < numColors; i++) {
+            ColorName(t, i);
+            /* links davon: Nummer und Farbfeld wie in DrawLegend */
+            if ((sword) (GrTextWidth(curGs, t, 0) + fs * 5 / 4 + 11) +
+                rowH * 3 / 2 > w) break;
+        }
+        if (i == numColors) break;
+    }
+    return sizes[k];
 }
 
 /***********************************************************************
@@ -330,9 +391,7 @@ DrawLegend(sword x, sword y, sword w, word cols, sword rowH, word fs, Boolean fi
         }
         GrDrawRect(curGs, cx, cy, cx + bw, cy + bh);
         Font(fs, FALSE);
-        t[0] = 0;
-        AddField(t, STR(@StrFarben), colName[i]);
-        AddField(t, STR(@StrStufe), colStep[i]);
+        ColorName(t, i);
         GrDrawText(curGs, cx + bw + 6, cy, t, 0);
     }
 }
@@ -348,9 +407,9 @@ PaintWelcome(void)
     sword y = (sH - FTR_H) / 2 - 70;
 
     PText(0, 72, 160);
-    Font(24, TRUE);
+    Font(18, TRUE);
     TextCenter(STR(@StrTitel), sW / 2, y);
-    y += 48;
+    y += 42;
     PText(0, 0, 0);
     Font(14, FALSE);
     for (i = 0; i < 3; i++) {
@@ -428,7 +487,7 @@ PaintAll(void)
     else if (sView == V_DONE) DrawImage(fillBm);
     if (sView != V_PHOTO) DrawTemplate(sGray, sView == V_SHEET);
     DrawLegend(sW - LEGEND_W - MARGIN, MARGIN, LEGEND_W, 1, lh,
-               lh > 17 ? 12 : lh > 13 ? 10 : 9, TRUE);
+               LegendSize(LEGEND_W, lh), TRUE);
     PaintFooter();
 }
 
