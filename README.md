@@ -1,5 +1,9 @@
 # Malen nach Zahlen für FreeGEOS
 
+Version 1.0.4 (29. Dezember 2026): Zusammenführung aus dem GitHub-Stand `9d813a1` (Bildschirmtexte in der Systemschrift, transparentes Info-Logo mit Maske und `GSEndString()`-Endemarke) und der lokalen Runde (KI-Zeile im Info-Fenster, echte GeoWrite-Hilfe `fertig/MALNZH.000`). Das lokale 1.0.3-Paket enthielt die Systemschrift noch nicht und wurde deshalb nicht hochgeladen.
+
+**Version 1.0.1 (28. Dezember 2026):** Im Info-Fenster steht jetzt zusätzlich „Programmiert mit Hilfe von KI (Muse, ChatGPT und Claude)“. Sonst unverändert gegenüber 1.0.
+
 Macht aus einem Foto eine schwarz-weiße Malvorlage zum Ausdrucken: Umrisse mit
 Zahlen und dazu eine Liste der Farben.
 
@@ -76,3 +80,7 @@ Folgen. Kennung `MALZ`, Hersteller-ID 16506.
 Beispielfoto: Katze „Chelsea“ von Stéfan van der Walt (CC0).
 
 2026 © Johannes Möller, Syhra – Apache-Lizenz 2.0
+
+## Echte GeoWrite-Hilfe (25. Dezember 2026)
+
+Aus `hilfe/HILFE-VORSCHLAG.TXT` wurde die compilierte Hilfedatei `fertig/MALNZH.000` („Malen nach Zahlen Hilfe“) erzeugt (Berkeley-Systemschrift, Umlaute korrekt). Sie gehört nach `USERDATA\HELP`; F1 bzw. das Fragezeichen öffnet sie. Nur eine Sprachfassung mit demselben Langnamen darf dort liegen.

@@ -1,6 +1,6 @@
 /***********************************************************************
  *
- *  PROJEKT:   Malen nach Zahlen 1.0 fuer FreeGEOS
+ *  PROJEKT:   Malen nach Zahlen 1.0.4 fuer FreeGEOS
  *  DATEI:     mzdruck.goh  -  die Druckseiten
  *
  *  Alle Seiten sind A4 hoch (PAGE_W x PAGE_H Punkt, 1 Punkt = 1/72 Zoll).

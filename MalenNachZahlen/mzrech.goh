@@ -1,6 +1,6 @@
 /***********************************************************************
  *
- *  PROJEKT:   Malen nach Zahlen 1.0 fuer FreeGEOS
+ *  PROJEKT:   Malen nach Zahlen 1.0.4 fuer FreeGEOS
  *  DATEI:     mzrech.goh  -  aus dem Foto wird die Malvorlage berechnet
  *
  *  Das Foto liegt schon als Raster aus gW x gH Zellen vor (mzfoto.goh).

@@ -1,5 +1,11 @@
 /* JME-Logo (Moellerjaner) fuer das Info-Fenster: 72x72, 4 Bit, mit
- * Maske - der graue Grund um den Kreis ist durchsichtig */
+ * Maske - der graue Grund um den Kreis ist durchsichtig.
+ * Version 1.0.4 (29. Dezember 2026): Zusammenfuehrung aus dem
+ * GitHub-Stand 9d813a1 (Systemschrift, dieses transparente
+ * Logo mit GSEndString()-Endemarke) und der lokalen Runde
+ * (KI-Zeile, echte Hilfe). Ohne die Endemarke blieb das
+ * Info-Fenster unvollstaendig stehen und der Bildschirm
+ * fror ein. Kein Logo-Pixel wurde geaendert. */
 @visMoniker MAboutLogo = {
     size = standard;
     style = icon;

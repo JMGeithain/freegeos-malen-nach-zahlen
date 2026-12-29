@@ -1,6 +1,6 @@
 /***********************************************************************
  *
- *  PROJEKT:   Malen nach Zahlen 1.0 fuer FreeGEOS
+ *  PROJEKT:   Malen nach Zahlen 1.0.4 fuer FreeGEOS
  *  DATEI:     malnz.goc  -  Hauptdatei: Klassen, Oberflaeche, Nachrichten
  *
  *  Macht aus einem importierten Foto eine schwarz-weisse Malvorlage zum
@@ -404,16 +404,21 @@
 @object GenInteractionClass MAboutDialog = {
     GI_visMoniker = "Info \237ber Malen nach Zahlen";
     GI_comp = @MAboutLine1, @MAboutLine2, @MAboutLogoGlyph,
-              @MAboutLine4, @MAboutLine5, @MAboutOK;
+              @MAboutLine4, @MAboutLine5, @MAboutLine6, @MAboutOK;
     GII_visibility = GIV_DIALOG;
     GII_attrs = @default | GIA_MODAL | GIA_NOT_USER_INITIATABLE;
     HINT_CENTER_CHILDREN_HORIZONTALLY;
 }
 @object GenGlyphClass MAboutLine1 = { GI_visMoniker = "Malen nach Zahlen"; }
-@object GenGlyphClass MAboutLine2 = { GI_visMoniker = "Version 1.0"; }
+@object GenGlyphClass MAboutLine2 = { GI_visMoniker = "Version 1.0.4"; }
 @object GenGlyphClass MAboutLogoGlyph = { GI_visMoniker = list { @MAboutLogo }; }
 @object GenGlyphClass MAboutLine4 = { GI_visMoniker = "2026 \251 by M\232llerjaner"; }
 @object GenGlyphClass MAboutLine5 = { GI_visMoniker = "Johannes M\232ller, Syhra"; }
+    /* KI-Zeile (28. Dezember 2026): Johannes will in jedem
+       Info-Fenster stehen haben, dass das Programm mit Hilfe
+       von KI programmiert wurde. Eigene Glyphe vor dem
+       OK-Knopf; Logo und uebrige Zeilen bleiben unveraendert. */
+    @object GenGlyphClass MAboutLine6 = { GI_visMoniker = "Programmiert mit Hilfe von KI (Muse, ChatGPT und Claude)"; }
 /* VMO_CANCEL: auch Esc schliesst das Fenster */
 @object GenTriggerClass MAboutOK = {
     GI_visMoniker = @VMO_CANCEL, "OK";

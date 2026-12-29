@@ -1,6 +1,6 @@
 ##############################################################################
 #
-#  PROJEKT:   Malen nach Zahlen 1.0 fuer FreeGEOS
+#  PROJEKT:   Malen nach Zahlen 1.0.4 fuer FreeGEOS
 #  DATEI:     malnz.gp  -  Geode-Parameter fuer den GLUE-Linker
 #
 ##############################################################################
