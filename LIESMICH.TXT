@@ -1,4 +1,4 @@
-MALEN NACH ZAHLEN 1.0 FöR FREEGEOS
+MALEN NACH ZAHLEN 1.0.4 FöR FREEGEOS
 ==================================
 
 Macht aus einem Foto eine schwarz-wei·e Malvorlage zum Ausdrucken.
@@ -22,3 +22,13 @@ HILFE
   Vorschlag: HILFE\HILFE-VORSCHLAG.TXT
 
 2026 (c) Johannes Mîller, Syhra - Apache-Lizenz 2.0
+
+NEU IN 1.0.4
+  ZusammenfÅhrung aus dem GitHub-Stand (Bildschirmtexte
+  in der Systemschrift, transparentes Info-Logo mit
+  GSEndString()-Endemarke) und der lokalen Runde
+  (KI-Zeile im Info-Fenster, echte GeoWrite-Hilfe).
+  Ohne die Endemarke blieb das Info-Fenster
+  unvollstÑndig stehen und der Bildschirm fror ein.
+
+Programmiert mit Hilfe von KI (Muse, ChatGPT und Claude)
