@@ -19,7 +19,7 @@ TASTEN
 
 HILFE
   Hilfedatei "Malen nach Zahlen Hilfe" (USERDATA\HELP), Kontext TOC.
-  Vorschlag: HILFE\HILFE-VORSCHLAG.TXT
+  Quelle: HILFE\MALEN-NACH-ZAHLEN.TXT
 
 2026 (c) Johannes M”ller, Syhra - Apache-Lizenz 2.0
 

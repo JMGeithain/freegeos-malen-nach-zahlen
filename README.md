@@ -83,4 +83,4 @@ Beispielfoto: Katze „Chelsea“ von Stéfan van der Walt (CC0).
 
 ## Echte GeoWrite-Hilfe (25. Dezember 2026)
 
-Aus `hilfe/HILFE-VORSCHLAG.TXT` wurde die compilierte Hilfedatei `fertig/MALNZH.000` („Malen nach Zahlen Hilfe“) erzeugt (Berkeley-Systemschrift, Umlaute korrekt). Sie gehört nach `USERDATA\HELP`; F1 bzw. das Fragezeichen öffnet sie. Nur eine Sprachfassung mit demselben Langnamen darf dort liegen.
+Aus `hilfe/malen-nach-zahlen.txt` wurde die compilierte Hilfedatei `fertig/MALNZH.000` („Malen nach Zahlen Hilfe“) erzeugt (mit `tools/hilfe.py`; Inhaltsverzeichnis mit blauen Pfeilen). Sie gehört nach `USERDATA\HELP`; F1 bzw. das Fragezeichen öffnet sie. Nur eine Sprachfassung mit demselben Langnamen darf dort liegen.

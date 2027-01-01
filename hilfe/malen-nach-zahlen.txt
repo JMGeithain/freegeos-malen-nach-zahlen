@@ -1,0 +1,40 @@
+# TOC | Malen nach Zahlen – Hilfe
+Dieses Programm macht aus einem Foto eine Malvorlage. Jede Fläche bekommt eine Zahl, und zu jeder Zahl gehört eine Farbe aus der Farbliste.
+> Foto importieren -> Foto
+> Farben und Feinheit -> Farben
+> Ansicht -> Ansicht
+> Drucken -> Drucken
+> Tipps -> Tipps
+
+# Foto | Foto importieren
+1. Klicken Sie auf **Foto importieren**.
+2. Wählen Sie eine Datei (JPG, PNG, GIF oder WEBP).
+Liegt das Bild auf der Seite, hilft **Drehen**.
+Weiter: [Farben und Feinheit](Farben)
+
+# Farben | Farben und Feinheit
+**Farben:** Je mehr Farben, desto ähnlicher wird das Bild dem Foto, und desto mehr gibt es zu malen. Für Kinder reichen 6 bis 10.
+**Feinheit:** **grob** ergibt wenige große Flächen, **fein** viele kleine.
+
+# Ansicht | Ansicht
+* **Foto** zeigt das Original.
+* **Vorlage** zeigt die Umrisse mit Zahlen.
+* **Ausgemalt** zeigt das fertige Bild.
+
+# Drucken | Drucken
+Kreuzen Sie im Druckfenster an, was Sie brauchen. Stellen Sie als Papier A4 ein.
+Die Farbfelder der Farbliste bleiben leer, damit Sie Ihre Stifte ausprobieren können.
+Siehe auch: [Druckfenster](dbPrint)
+
+# Tipps | Tipps
+* Mit **Graue Linien und Zahlen** im Menü **Optionen** sind die Linien nach dem Ausmalen kaum noch zu sehen.
+* Gut geeignet sind Fotos mit klaren Farben und ruhigem Hintergrund.
+
+# dbPrint | Druckfenster
+* **Drucker:** Öffnen Sie die Liste, um einen anderen Drucker zu wählen.
+* **Optionen:** Papiersorte, Papierzufuhr und weitere Einstellungen des Druckers
+* **Druck-Qualität:** hoch für das fertige Blatt, niedrig für einen schnellen Probedruck
+* **Kopien:** wie oft jede Seite gedruckt wird
+Darunter stehen oft eigene Einstellungen des Programms.
+Meldet GEOS, dass das Dokument nicht auf das Papier passt, stimmt meist die Papiersorte unter **Optionen** nicht.
+Einen Drucker richten Sie in den Voreinstellungen von GEOS ein.
