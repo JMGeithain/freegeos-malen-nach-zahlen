@@ -1,6 +1,6 @@
 ##############################################################################
 #
-#  PROJEKT:   Malen nach Zahlen 1.0.4 fuer FreeGEOS
+#  PROJEKT:   Malen nach Zahlen 1.0.5 fuer FreeGEOS
 #  DATEI:     local.mk  -  das Programm heisst "malnz" (mit der
 #                          Fehlerpruef-Fassung "malnzec" 7 Zeichen)
 #

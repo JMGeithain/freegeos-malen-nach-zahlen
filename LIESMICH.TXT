@@ -1,5 +1,5 @@
-MALEN NACH ZAHLEN 1.0.4 FöR FREEGEOS
-==================================
+MALEN NACH ZAHLEN 1.0.5 FöR FREEGEOS
+====================================
 
 Macht aus einem Foto eine schwarz-wei·e Malvorlage zum Ausdrucken.
 
@@ -21,7 +21,11 @@ HILFE
   Hilfedatei "Malen nach Zahlen Hilfe" (USERDATA\HELP), Kontext TOC.
   Quelle: HILFE\MALEN-NACH-ZAHLEN.TXT
 
-2026 (c) Johannes Mîller, Syhra - Apache-Lizenz 2.0
+2026-27 (c) Johannes Mîller, Syhra - Apache-Lizenz 2.0
+
+NEU IN 1.0.5
+  F1 îffnet die Hilfe auf demselben Weg wie das "?"
+  in der Titelleiste.
 
 NEU IN 1.0.4
   ZusammenfÅhrung aus dem GitHub-Stand (Bildschirmtexte

@@ -1,5 +1,7 @@
 # Malen nach Zahlen für FreeGEOS
 
+**Version 1.0.5 (2. Januar 2027):** F1 öffnet die Hilfe jetzt über denselben Weg wie das Fragezeichen in der Titelleiste (`MSG_META_BRING_UP_HELP`) statt über `HelpSendHelpNotification()`.
+
 Version 1.0.4 (29. Dezember 2026): Zusammenführung aus dem GitHub-Stand `9d813a1` (Bildschirmtexte in der Systemschrift, transparentes Info-Logo mit Maske und `GSEndString()`-Endemarke) und der lokalen Runde (KI-Zeile im Info-Fenster, echte GeoWrite-Hilfe `fertig/MALNZH.000`). Das lokale 1.0.3-Paket enthielt die Systemschrift noch nicht und wurde deshalb nicht hochgeladen.
 
 **Version 1.0.1 (28. Dezember 2026):** Im Info-Fenster steht jetzt zusätzlich „Programmiert mit Hilfe von KI (Muse, ChatGPT und Claude)“. Sonst unverändert gegenüber 1.0.

@@ -1,6 +1,6 @@
 /***********************************************************************
  *
- *  PROJEKT:   Malen nach Zahlen 1.0.4 fuer FreeGEOS
+ *  PROJEKT:   Malen nach Zahlen 1.0.5 fuer FreeGEOS
  *  DATEI:     mzablauf.goh  -  Ablauf: Foto laden, rechnen, Einstellungen
  *
  ***********************************************************************/
@@ -247,7 +247,7 @@ HandleKey(word ch)
         Redraw();
         return TRUE;
     case VC_F1:
-        HelpSendHelpNotification(HT_NORMAL_HELP, "TOC", HELP_FILE);
+        @send MPrimary::MSG_META_BRING_UP_HELP();   /* wie das "?" */
         return TRUE;
     }
     return FALSE;

@@ -1,6 +1,6 @@
 /***********************************************************************
  *
- *  PROJEKT:   Malen nach Zahlen 1.0.4 fuer FreeGEOS
+ *  PROJEKT:   Malen nach Zahlen 1.0.5 fuer FreeGEOS
  *  DATEI:     malnz.goc  -  Hauptdatei: Klassen, Oberflaeche, Nachrichten
  *
  *  Macht aus einem importierten Foto eine schwarz-weisse Malvorlage zum
@@ -410,9 +410,9 @@
     HINT_CENTER_CHILDREN_HORIZONTALLY;
 }
 @object GenGlyphClass MAboutLine1 = { GI_visMoniker = "Malen nach Zahlen"; }
-@object GenGlyphClass MAboutLine2 = { GI_visMoniker = "Version 1.0.4"; }
+@object GenGlyphClass MAboutLine2 = { GI_visMoniker = "Version 1.0.5"; }
 @object GenGlyphClass MAboutLogoGlyph = { GI_visMoniker = list { @MAboutLogo }; }
-@object GenGlyphClass MAboutLine4 = { GI_visMoniker = "2026 \251 by M\232llerjaner"; }
+@object GenGlyphClass MAboutLine4 = { GI_visMoniker = "2026-27 \251 by M\232llerjaner"; }
 @object GenGlyphClass MAboutLine5 = { GI_visMoniker = "Johannes M\232ller, Syhra"; }
     /* KI-Zeile (28. Dezember 2026): Johannes will in jedem
        Info-Fenster stehen haben, dass das Programm mit Hilfe
@@ -693,6 +693,17 @@ static const FileExtAttrDesc filterAttrs[] = {
         if (HandleKey(character)) return;
     }
     @callsuper();
+}
+
+/* Hilfe: Die Oberflaeche faengt F1 meist selbst ab und schickt dann diese
+ * Nachricht an den Inhalt der Ansicht. Weiter ans Hauptfenster; dort findet
+ * sie ueber ATTR_GEN_HELP_CONTEXT und ATTR_GEN_HELP_FILE die Seite, genau
+ * wie beim Fragezeichen-Knopf. HelpSendHelpNotification() benutzen wir
+ * absichtlich nicht: Von hier aus gerufen, bleibt das Hilfefenster
+ * manchmal einfach zu. */
+@method MContentClass, MSG_META_BRING_UP_HELP
+{
+    @send MPrimary::MSG_META_BRING_UP_HELP();
 }
 
 /***********************************************************************
